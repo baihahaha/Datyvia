@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Datyvia</title>
+<style>
+:root { color-scheme: light dark; --bg:#fff; --side:#f5f6f7; --line:#d9dde1; --text:#1c2126; --dim:#5d6771; --accent:#0b6b5d; --mark:#a33c00; }
+@media (prefers-color-scheme: dark) { :root { --bg:#15191c; --side:#1c2125; --line:#343c43; --text:#e6e9eb; --dim:#9aa5ae; --accent:#5cc7b4; --mark:#ffa06b; } }
+* { box-sizing: border-box; }
+body { margin:0; font:14px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+button, input, select, textarea { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:5px 9px; }
+button { cursor:pointer; } button.primary { background:var(--accent); border-color:var(--accent); color:var(--bg); }
+button.link { border:0; background:none; padding:0; color:var(--accent); text-align:left; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+#login { max-width:360px; margin:18vh auto; display:grid; gap:10px; padding:0 16px; }
+#app { display:grid; grid-template-columns:300px minmax(0,1fr); height:100vh; }
+aside { background:var(--side); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+aside header { padding:14px; display:grid; gap:9px; } aside h1 { font-size:17px; margin:0; }
+#list { overflow:auto; flex:1; } #list button { display:block; width:100%; border:0; border-radius:0; background:none; text-align:left; padding:7px 14px; }
+#list button:hover, #list button[aria-current=true] { background:var(--bg); }
+#list small, .dim { color:var(--dim); } #list small { display:block; }
+nav { display:flex; gap:14px; padding:10px 14px; border-top:1px solid var(--line); }
+main { overflow:auto; padding:22px 26px; } h2 { margin:0; font-size:21px; overflow-wrap:anywhere; } h3 { font-size:15px; margin:22px 0 8px; }
+.tabs { display:flex; gap:18px; border-bottom:1px solid var(--line); margin:16px 0; }
+.tabs button { border:0; border-radius:0; background:none; padding:6px 0; border-bottom:2px solid transparent; } .tabs button[aria-selected=true] { border-color:var(--accent); font-weight:600; }
+.scroll { overflow:auto; max-width:100%; } table { border-collapse:collapse; } th, td { text-align:left; padding:5px 14px 5px 0; border-bottom:1px solid var(--line); vertical-align:top; max-width:420px; overflow-wrap:anywhere; } th { font-weight:600; white-space:nowrap; }
+.mark { color:var(--mark); font-weight:600; } .error { color:var(--mark); } form.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; } form.stack { display:grid; gap:10px; max-width:520px; } form.stack label { display:grid; gap:3px; } form.stack label.check { display:flex; gap:7px; }
+[hidden] { display:none !important; }
+@media (max-width:720px) { #app { grid-template-columns:1fr; height:auto; } aside { border-right:0; } #list { max-height:40vh; } }
+</style>
+</head>
+<body>
+<form id="login"><h1>Datyvia</h1><label for="token">Access token</label><input id="token" type="password" autocomplete="off" required><button class="primary">Sign in</button><div id="loginError" class="error" role="alert"></div></form>
+<div id="app" hidden>
+<aside><header><h1>Datyvia</h1><input id="q" type="search" placeholder="Search names, fields, tags" aria-label="Search assets"><span id="count" class="dim"></span></header><div id="list"></div>
+<nav><button class="link" id="navSources">Sources</button><button class="link" id="navAudit" hidden>Audit</button><button class="link" id="navOut">Sign out</button></nav></aside>
+<main id="main"></main></div>
+<script>
+// Names and values come from external sources, so they are only ever set as text.
+const $ = id => document.getElementById(id);
+let token = sessionStorage.getItem('datyvia-token'), me, current;
+function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null)); return e; }
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/v1' + path, { method, headers: { Authorization: 'Bearer ' + token, ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) });
+  if (r.status === 204) return null;
+  const j = await r.json(); if (!r.ok) throw new Error(j.error ? j.error.message : 'Request failed'); return j;
+}
+const show = v => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+function table(heads, rows) { return el('div', { className: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ...heads.map(h => el('th', { textContent: h })))), el('tbody', {}, ...rows.map(r => el('tr', {}, ...r.map(c => c instanceof Node ? el('td', {}, c) : el('td', { textContent: show(c) }))))))); }
+const fail = e => el('p', { className: 'error', textContent: e.message, role: 'alert' });
+async function fill(box, work) { box.replaceChildren(el('p', { className: 'dim', textContent: 'Loading…' })); try { box.replaceChildren(...[await work()].flat()); } catch (e) { box.replaceChildren(fail(e)); } }
+const button = (text, act, cls = '') => el('button', { type: 'button', textContent: text, className: cls, onclick: act });
+
+async function start() {
+  try { me = await api('/me'); } catch (e) { sessionStorage.removeItem('datyvia-token'); $('loginError').textContent = token ? e.message : ''; token = null; return; }
+  sessionStorage.setItem('datyvia-token', token); $('login').hidden = true; $('app').hidden = false; $('navAudit').hidden = !me.is_admin;
+  await list(); sources();
+}
+$('login').onsubmit = e => { e.preventDefault(); token = $('token').value.trim(); start(); };
+$('navOut').onclick = () => { sessionStorage.removeItem('datyvia-token'); location.reload(); };
+$('navSources').onclick = sources; $('navAudit').onclick = audit;
+let timer; $('q').oninput = () => { clearTimeout(timer); timer = setTimeout(list, 200); };
+async function list() {
+  try {
+    const r = await api('/assets?limit=200&q=' + encodeURIComponent($('q').value));
+    $('count').textContent = r.total > r.assets.length ? `First ${r.assets.length} of ${r.total} assets` : `${r.total} asset${r.total === 1 ? '' : 's'}`;
+    $('list').replaceChildren(...r.assets.map(a => { const b = button(a.name, () => open(a.asset_id)); b.dataset.id = a.asset_id; b.append(el('small', { textContent: `${a.kind} in ${[a.source, ...a.locator.path.slice(0, -1)].join(' / ')}` })); return b; })); markCurrent();
+  } catch (e) { $('list').replaceChildren(fail(e)); }
+}
+function markCurrent() { for (const b of $('list').children) b.setAttribute('aria-current', b.dataset.id === current); }
+
+function sources() {
+  current = null; markCurrent();
+  fill($('main'), async () => { const rows = await api('/sources'); return [el('h2', { textContent: 'Sources' }), rows.length ? table(['Name', 'Plug-in', 'Assets', 'Last scan', 'Status', ''], rows.map(s => { const out = el('span'); return [s.name, s.plugin, s.assets, s.last_scan_at && new Date(s.last_scan_at).toLocaleString(), s.last_scan_error || s.last_scan_status, el('span', {}, me.is_admin ? button('Scan now', async e => { e.target.disabled = true; try { await api(`/sources/${s.id}/scan`, 'POST'); await list(); sources(); } catch (x) { out.replaceChildren(fail(x)); e.target.disabled = false; } }) : null, out)]; })) : el('p', { textContent: 'No sources are visible to you.' })]; });
+}
+function audit() {
+  current = null; markCurrent();
+  fill($('main'), async () => [el('h2', { textContent: 'Audit' }), table(['Time', 'Who', 'For', 'Operation', 'Phase', 'Target', 'Detail'], (await api('/audit?limit=200')).map(a => [new Date(a.at).toLocaleString(), a.principal, a.on_behalf_of, a.operation, a.phase, a.target_name || a.target_id, a.detail]))]);
+}
+async function open(id, tab = 'Schema') {
+  current = id; markCurrent();
+  fill($('main'), async () => {
+    const [a, caps] = await Promise.all([api('/assets/' + id), api(`/assets/${id}/capabilities`)]);
+    const body = el('div'), views = { Schema: schema, Data: data, Lineage: lineage, History: history, ...(a.can_manage && { Manage: manage }) };
+    const tabs = el('div', { className: 'tabs', role: 'tablist' }, ...Object.keys(views).map(n => { const b = button(n, () => pick(n)); b.setAttribute('role', 'tab'); return b; }));
+    const pick = n => { for (const b of tabs.children) b.setAttribute('aria-selected', b.textContent === n); fill(body, () => views[n](a, caps.operations)); };
+    pick(tab);
+    return [el('h2', { textContent: a.name }), el('div', { className: 'dim', textContent: `${a.kind} in ${[a.source, ...a.locator.path.slice(0, -1)].join(' / ')}` }), a.treated_as_sensitive ? el('div', { className: 'mark', textContent: 'Sensitive' }) : null, a.description ? el('p', { textContent: a.description }) : null, a.tags.length ? el('div', { className: 'dim', textContent: 'Tags: ' + a.tags.join(', ') }) : null, tabs, body].filter(Boolean);
+  });
+}
+function schema(a, ops) {
+  const s = a.facets.schema, k = a.facets.constraints || {}, v = a.facets.vector, out = [];
+  if (s) out.push(table(['Field', 'Type', 'Native type', 'Nullable', ''], s.fields.map(f => [f.name, f.type, f.native_type, f.nullable ? 'yes' : 'no', [(k.primary_key || []).includes(f.name) && 'primary key', a.sensitive_fields.includes(f.name) && 'sensitive'].filter(Boolean).join(', ')])));
+  else if (a.kind !== 'container') out.push(el('p', { textContent: 'This source declares no schema for this asset.' }));
+  if (k.foreign_keys) out.push(el('h3', { textContent: 'Foreign keys' }), table(['Fields', 'References'], k.foreign_keys.map(f => [f.fields.join(', '), f.references.path.join('.') + ' (' + f.references.fields.join(', ') + ')'])));
+  if (v) out.push(el('h3', { textContent: 'Vector' }), el('p', { textContent: `${v.dimension} dimensions, ${v.metric}` + (v.embedding_service ? `, embeddings by ${v.embedding_service}` : '') }));
+  out.push(el('h3', { textContent: 'Supported operations' }), el('p', { textContent: Object.keys(ops).join(', ') || 'None' }), el('p', { className: 'dim', textContent: `ID ${a.asset_id}` }));
+  return out;
+}
+const result = r => [table(r.fields.map(f => f.name), r.rows), el('p', { className: 'dim', textContent: `${r.rows.length} rows` + (r.truncated ? ', more exist' : '') + (r.notes.method ? `. Method: ${r.notes.method}` : '') })];
+function data(a, ops) {
+  if (!Object.keys(ops).length) return el('p', { textContent: 'This asset holds no data that can be read.' });
+  if (!a.can_read) return el('p', { textContent: 'You can see this asset but not read its data. Ask its owner for READ access.' });
+  const box = el('div'), row = el('form', { className: 'row', onsubmit: e => e.preventDefault() });
+  if (ops.sample) row.append(button('Show sample', () => fill(box, async () => result(await api(`/assets/${a.asset_id}/sample`, 'POST', { limit: 20 }))), 'primary'));
+  if (ops.profile) row.append(button('Profile', () => fill(box, async () => result(await api(`/assets/${a.asset_id}/profile`, 'POST', {})))));
+  const textModes = ops.search ? [...(ops.search.modes.includes('vector') && ops.search.query_input.includes('text') ? ['vector'] : []), ...(ops.search.modes.includes('keyword') ? ['keyword'] : [])] : [];
+  if (textModes.length) { const t = el('input', { placeholder: 'Search text', ariaLabel: 'Search text' }), m = el('select', { ariaLabel: 'Search mode' }, ...textModes.map(x => el('option', { textContent: x }))); row.append(t, m, button('Search', () => fill(box, async () => result(await api(`/assets/${a.asset_id}/search`, 'POST', { mode: m.value, text: t.value, limit: 10 }))))); }
+  return [row, box];
+}
+async function lineage(a) {
+  const out = [];
+  for (const d of ['upstream', 'downstream']) { const g = await api(`/assets/${a.asset_id}/lineage?direction=${d}`), name = Object.fromEntries(g.nodes.map(n => [n.id, n.path ? [n.source, ...n.path].join(' / ') : n.name])); out.push(el('h3', { textContent: d === 'upstream' ? 'Comes from' : 'Used by' }), g.edges.length ? table(['From', 'To', 'Origin', 'Process'], g.edges.map(e => [name[e.upstream], name[e.downstream], e.origin, e.process])) : el('p', { textContent: 'Nothing known.' })); }
+  return [...out, el('p', { className: 'dim', textContent: 'Known lineage only. Unreported pipelines do not appear.' })];
+}
+async function history(a) { return table(['Version', 'Seen', 'Fields'], (await api(`/assets/${a.asset_id}/history`)).map(h => [h.version, new Date(h.observed_at).toLocaleString(), h.schema ? h.schema.fields.map(f => `${f.name} ${f.native_type}`).join(', ') : 'No declared schema'])); }
+async function manage(a) {
+  const split = v => v.split(',').map(x => x.trim()).filter(Boolean), field = (label, value, tag = 'input') => { const i = el(tag, { value: value || '' }); return [i, el('label', {}, label, i)]; };
+  const [desc, l1] = field('Description', a.description, 'textarea'), [owner, l2] = field('Owner', a.owner), [tags, l3] = field('Tags, separated by commas', a.tags.join(', ')), [sf, l4] = field('Sensitive fields, separated by commas', a.sensitive_fields.join(', ')), sens = el('input', { type: 'checkbox', checked: a.sensitive }), msg = el('div');
+  const form = el('form', { className: 'stack', onsubmit: async e => { e.preventDefault(); try { await api(`/assets/${a.asset_id}/metadata`, 'PATCH', { description: desc.value || null, owner: owner.value || null, tags: split(tags.value), sensitive: sens.checked, sensitive_fields: split(sf.value) }); await list(); open(a.asset_id, 'Manage'); } catch (x) { msg.replaceChildren(fail(x)); } } }, l1, l2, l3, l4, el('label', { className: 'check' }, sens, 'The whole asset is sensitive'), el('div', {}, el('button', { className: 'primary', textContent: 'Save' })), msg);
+  const grants = await api('/grants?target_id=' + a.asset_id), out = [form, el('h3', { textContent: 'Access' }), grants.length ? table(['Who', 'Privilege', ''], grants.map(g => [g.principal, g.privilege, g.inherited ? 'inherited' : button('Remove', async () => { await api('/grants/' + g.id, 'DELETE'); open(a.asset_id, 'Manage'); })])) : el('p', { textContent: 'No one has been granted access.' })];
+  if (me.is_admin) { const who = el('select', { ariaLabel: 'Who' }, ...(await api('/principals')).map(p => el('option', { value: p.id, textContent: p.name }))), priv = el('select', { ariaLabel: 'Privilege' }, ...['BROWSE', 'READ', 'MANAGE'].map(p => el('option', { textContent: p }))), err = el('div'); out.push(el('form', { className: 'row', onsubmit: async e => { e.preventDefault(); try { await api('/grants', 'POST', { principal_id: who.value, privilege: priv.value, target_id: a.asset_id }); open(a.asset_id, 'Manage'); } catch (x) { err.replaceChildren(fail(x)); } } }, who, priv, el('button', { textContent: 'Grant' })), err); }
+  return out;
+}
+if (token) start();
+</script>
+</body>
+</html>

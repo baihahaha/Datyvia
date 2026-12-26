@@ -1,0 +1,98 @@
+"""The connector plug-in contract (architecture section 5.2).
+
+A plug-in is two classes. `Plugin` describes the source type and works out what
+each asset supports. `Session` is an open connection that does the work.
+
+Plug-ins never make permission decisions. They must reject what they cannot do,
+because silently ignoring a filter would return wrong data.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any, ClassVar
+
+from pydantic import BaseModel
+
+from .errors import UnsupportedCapability
+from .models import (
+    AssetDescriptor,
+    Capabilities,
+    DiscoveryPage,
+    Limits,
+    LineagePair,
+    NativeQueryRequest,
+    ProfileRequest,
+    ReadRequest,
+    ResultPage,
+    RetrieveRequest,
+    SampleRequest,
+    SearchRequest,
+)
+
+CONTRACT_VERSION = 1
+
+
+class Manifest(BaseModel):
+    name: str
+    version: str
+    contract_version: int = CONTRACT_VERSION
+    description: str
+    # Names a source registration must supply, with a short explanation of each.
+    secrets: dict[str, str]
+    config: dict[str, str] = {}
+    # The most that any asset of this source type can support.
+    capabilities: Capabilities
+
+
+class Session(ABC):
+    """An open connection to one source. Must be safe to use from many threads."""
+
+    @abstractmethod
+    def check(self) -> dict[str, Any]:
+        """Test the connection. Return facts and warnings about the account."""
+
+    @abstractmethod
+    def discover(self, cursor: str | None) -> DiscoveryPage:
+        """Return one page of assets, parents before children. Raise on any
+        failure, so that a partial scan is never mistaken for a complete one."""
+
+    def close(self) -> None:
+        pass
+
+    def extract_lineage(self) -> list[LineagePair]:
+        return []
+
+    def read(self, asset: AssetDescriptor, req: ReadRequest, limits: Limits) -> ResultPage:
+        raise UnsupportedCapability("read is not supported")
+
+    def search(self, asset: AssetDescriptor, req: SearchRequest, limits: Limits) -> ResultPage:
+        raise UnsupportedCapability("search is not supported")
+
+    def retrieve(self, asset: AssetDescriptor, req: RetrieveRequest, limits: Limits) -> ResultPage:
+        raise UnsupportedCapability("retrieve is not supported")
+
+    def sample(self, asset: AssetDescriptor, req: SampleRequest, limits: Limits) -> ResultPage:
+        raise UnsupportedCapability("sample is not supported")
+
+    def profile(self, asset: AssetDescriptor, req: ProfileRequest, limits: Limits) -> ResultPage:
+        raise UnsupportedCapability("profile is not supported")
+
+    def native_query(self, req: NativeQueryRequest, limits: Limits) -> ResultPage:
+        raise UnsupportedCapability("native_query is not supported")
+
+
+class Plugin(ABC):
+    manifest: ClassVar[Manifest]
+
+    @abstractmethod
+    def connect(self, config: dict[str, Any], secrets: dict[str, str]) -> Session:
+        """Create a session. Should not contact the source until it is used."""
+
+    @abstractmethod
+    def capabilities(self, asset: AssetDescriptor) -> Capabilities:
+        """What this asset supports, judged from what discovery recorded.
+
+        Must not contact the source: consumers ask this often, and a suspended
+        source should not wake up just to answer it.
+        """
