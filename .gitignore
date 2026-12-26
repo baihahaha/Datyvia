@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Datyvia local state (catalog database, signing key)
+.datyvia/
