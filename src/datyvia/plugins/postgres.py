@@ -88,6 +88,8 @@ class PostgresPlugin(Plugin):
     manifest = Manifest(
         name="postgres", version="0.1.0", description="Postgres databases, including Neon",
         secrets={"dsn": "Connection string, starting with postgresql://"},
+        native_properties={"comment": "Comment set in Postgres", "relkind": "Postgres relation kind",
+                           "readable": "Whether the source account can read it"},
         capabilities={
             "read": OperationCapability(filter_operators=[*OPERATORS, "in", "is_null"], sort=True, pagination=True),
             "retrieve": OperationCapability(), "sample": OperationCapability(), "profile": OperationCapability(),

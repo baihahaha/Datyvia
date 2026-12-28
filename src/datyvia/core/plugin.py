@@ -41,6 +41,9 @@ class Manifest(BaseModel):
     # Names a source registration must supply, with a short explanation of each.
     secrets: dict[str, str]
     config: dict[str, str] = {}
+    # Native properties that discovery may return. Everyone who may browse an
+    # asset can see them, so they must not hold values from the data.
+    native_properties: dict[str, str] = {}
     # The most that any asset of this source type can support.
     capabilities: Capabilities
 

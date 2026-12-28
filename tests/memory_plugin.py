@@ -1,5 +1,7 @@
 """A third source type that lives outside the core, used to prove pluggability."""
 
+from pydantic import PrivateAttr
+
 from datyvia.core.errors import SourceUnavailable
 from datyvia.core.models import (AssetDescriptor, DiscoveryPage, LineagePair, OperationCapability, ResultField,
                                  ResultPage)
@@ -8,10 +10,16 @@ from datyvia.core.plugin import Manifest, Plugin, Session
 CAPS = {"read": OperationCapability(filter_operators=["eq"], pagination=True), "sample": OperationCapability()}
 
 
+class MemoryTable(AssetDescriptor):
+    """The mock source's own table. Its rows are private, so they never reach metadata."""
+
+    _rows: list = PrivateAttr(default_factory=list)
+
+
 def table(*path, native_id=None, fields=("id", "name"), rows=()):
-    a = AssetDescriptor(kind="table", path=list(path), native_id=native_id, facets={
+    a = MemoryTable(kind="table", path=list(path), native_id=native_id, facets={
         "schema": {"origin": "declared", "fields": [{"name": f, "type": "string", "native_type": "s"} for f in fields]}})
-    a.native_properties["rows"] = [list(r) for r in rows]
+    a._rows = [list(r) for r in rows]
     return a
 
 
@@ -50,7 +58,7 @@ class MemorySession(Session):
         if self.p.error:
             raise self.p.error
         names = [f["name"] for f in asset.schema_fields()]
-        rows = asset.native_properties["rows"]
+        rows = next(a._rows for a in self.p.assets if a.path == asset.path)
         for c in req.conditions():
             rows = [r for r in rows if r[names.index(c.field)] == c.value]
         want = req.fields or names

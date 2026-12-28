@@ -6,7 +6,7 @@ import json
 import secrets
 from typing import Any
 
-from ..core.errors import InvalidRequest, NotFound, PermissionDenied
+from ..core.errors import InvalidRequest, NotFound, PermissionDenied, StaleMetadata
 from ..platform.db import Database
 from ..platform.identity import Caller
 
@@ -55,7 +55,7 @@ class Governance:
         if privilege == "BROWSE":
             return bool(held)  # every privilege implies BROWSE
         if privilege == "READ" and self.is_sensitive(target_id):
-            return (target_id, "READ") in held
+            return (target_id, "READ") in held and not self.pending_review(target_id)
         return any(priv == privilege for _, priv in held)
 
     def require(self, caller: Caller, privilege: str, target_id: str) -> None:
@@ -63,7 +63,9 @@ class Governance:
             raise NotFound(f"{target_id} was not found")
         if not self.allows(caller, privilege, target_id):
             hint = ""
-            if privilege == "READ" and self.is_sensitive(target_id):
+            if privilege == "READ" and self.pending_review(target_id):
+                hint = " This sensitive asset changed, so reading is paused until someone with MANAGE approves it."
+            elif privilege == "READ" and self.is_sensitive(target_id):
                 hint = " This asset is sensitive, so it needs a READ grant on the asset itself."
             raise PermissionDenied(f"{privilege} on {target_id} is required.{hint}")
 
@@ -89,6 +91,21 @@ class Governance:
             todo += [r["upstream"] for r in self._db.all(
                 "SELECT upstream FROM lineage WHERE downstream=? AND origin='extracted'", current)]
         return False
+
+    def pending_review(self, asset_id: str) -> list[str]:
+        """Why reading a sensitive asset is paused. Empty when it is not."""
+        row = self._db.one("SELECT review FROM assets WHERE id=?", asset_id)
+        return json.loads(row["review"]) if row and row["review"] and self.is_sensitive(asset_id) else []
+
+    def approve(self, caller: Caller, asset_id: str, generation: int, schema_version: int) -> None:
+        """Resume reading with the existing grants. The caller names the version
+        they reviewed, so a change that arrives meanwhile is not approved unseen."""
+        self.require(caller, "MANAGE", asset_id)
+        if not asset_id.startswith("ast_"):
+            raise InvalidRequest("only an asset can be approved")
+        if not self._db.run("UPDATE assets SET review=NULL WHERE id=? AND generation=? AND schema_version=?",
+                            asset_id, generation, schema_version):
+            raise StaleMetadata("the asset has changed since you reviewed it; look at it again")
 
     # --- grants ---
 

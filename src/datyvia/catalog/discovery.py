@@ -7,8 +7,10 @@ import secrets
 from collections import Counter
 from typing import Any
 
+from ..core.errors import NotFound
 from ..core.models import AssetDescriptor, LineagePair
 from ..platform.db import Database, now
+from .governance import Governance
 
 
 def _dump(value: Any) -> str:
@@ -20,8 +22,28 @@ def _structure(facets: dict[str, Any]) -> str:
     return _dump({k: facets[k] for k in ("schema", "constraints", "vector") if k in facets})
 
 
-def apply_scan(db: Database, source_id: str, found: list[AssetDescriptor],
-               lineage: list[LineagePair]) -> dict[str, int]:
+def _is_new_generation(old: dict[str, Any], asset: AssetDescriptor) -> bool:
+    """Whether the asset at a known location is a different physical one.
+
+    A changed native ID proves it. Without native IDs there is no proof, so an
+    asset that changed kind, or vanished and came back, is assumed to be new.
+    A source that offers no evidence at all cannot show a rebuild.
+    """
+    if old["kind"] != asset.kind:
+        return True
+    if old["native_id"] and asset.native_id:
+        return old["native_id"] != asset.native_id
+    return old["status"] == "missing"
+
+
+def _new_fields(old_facets: str, asset: AssetDescriptor) -> list[str]:
+    before = json.loads(old_facets).get("schema", {}).get("fields", [])
+    known = {f["name"] for f in before}
+    return [f["name"] for f in asset.facets.get("schema", {}).get("fields", []) if f["name"] not in known]
+
+
+def apply_scan(db: Database, governance: Governance, source_id: str, scan_number: int,
+               found: list[AssetDescriptor], lineage: list[LineagePair]) -> dict[str, int]:
     """Record a complete scan. Callers must never pass a partial one."""
     counts: Counter[str] = Counter()
     at = now()
@@ -32,6 +54,13 @@ def apply_scan(db: Database, source_id: str, found: list[AssetDescriptor],
                at, asset_id, source_id, type_, _dump(detail))
 
     with db.transaction():
+        source = db.one("SELECT scan_applied FROM sources WHERE id=?", source_id)
+        if not source:
+            raise NotFound("the source was removed during the scan")
+        if source["scan_applied"] > scan_number:
+            return {"superseded": 1}  # a scan that started later already finished
+        db.run("UPDATE sources SET scan_applied=? WHERE id=?", scan_number, source_id)
+        reasons: dict[str, list[str]] = {}
         existing = [dict(r) for r in db.all("SELECT * FROM assets WHERE source_id=?", source_id)]
         by_path = {r["path"]: r for r in existing}
         found_paths = {_dump(a.path) for a in found}
@@ -47,27 +76,34 @@ def apply_scan(db: Database, source_id: str, found: list[AssetDescriptor],
 
             if old is None:
                 asset_id = "ast_" + secrets.token_hex(6)
-                db.run("INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", asset_id, source_id, parent_id,
+                db.run("INSERT INTO assets (id,source_id,parent_id,kind,name,path,native_id,facets,native_properties,"
+                       "status,first_seen_at,last_seen_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", asset_id, source_id, parent_id,
                        asset.kind, asset.name, path, asset.native_id, _dump(asset.facets),
                        _dump(asset.native_properties), "active", at, at)
                 db.run("INSERT INTO schema_versions VALUES (?,1,?,?)", asset_id, structure, at)
                 event(asset_id, "created", path=asset.path)
             else:
                 asset_id = old["id"]
+                generation, version = old["generation"], old["schema_version"]
                 if old["status"] == "missing":
                     event(asset_id, "restored", path=asset.path)
                 if old["path"] != path:
                     event(asset_id, "renamed", old_path=json.loads(old["path"]), path=asset.path)
-                elif old["native_id"] and asset.native_id and old["native_id"] != asset.native_id:
-                    event(asset_id, "recreated", path=asset.path)
+                elif _is_new_generation(old, asset):
+                    generation += 1
+                    event(asset_id, "recreated", path=asset.path, generation=generation)
+                    reasons.setdefault(asset_id, []).append("The asset was replaced in the source.")
                 if _structure(json.loads(old["facets"])) != structure:
-                    db.run("INSERT INTO schema_versions SELECT ?, MAX(version)+1, ?, ? FROM schema_versions"
-                           " WHERE asset_id=?", asset_id, structure, at, asset_id)
-                    event(asset_id, "schema_changed", path=asset.path)
+                    version += 1
+                    db.run("INSERT INTO schema_versions VALUES (?,?,?,?)", asset_id, version, structure, at)
+                    added = _new_fields(old["facets"], asset)
+                    event(asset_id, "schema_changed", path=asset.path, schema_version=version, added_fields=added)
+                    if added:
+                        reasons.setdefault(asset_id, []).append(f"New fields: {', '.join(added)}.")
                 db.run("UPDATE assets SET parent_id=?,kind=?,name=?,path=?,native_id=?,facets=?,"
-                       "native_properties=?,status='active',last_seen_at=? WHERE id=?",
+                       "native_properties=?,status='active',last_seen_at=?,generation=?,schema_version=? WHERE id=?",
                        parent_id, asset.kind, asset.name, path, asset.native_id, _dump(asset.facets),
-                       _dump(asset.native_properties), at, asset_id)
+                       _dump(asset.native_properties), at, generation, version, asset_id)
             ids[path] = asset_id
 
         seen = set(ids.values())
@@ -82,6 +118,14 @@ def apply_scan(db: Database, source_id: str, found: list[AssetDescriptor],
             up, down = ids.get(_dump(pair.upstream)), ids.get(_dump(pair.downstream))
             if up and down and up != down:
                 db.run("INSERT OR REPLACE INTO lineage VALUES (?,?,'extracted','',?)", up, down, at)
+
+        # Checked last, because sensitivity can come from the new lineage or container.
+        for asset_id, why in reasons.items():
+            if governance.is_sensitive(asset_id):
+                pending = json.loads(db.one("SELECT review FROM assets WHERE id=?", asset_id)["review"] or "[]")
+                pending += [w for w in why if w not in pending]
+                db.run("UPDATE assets SET review=? WHERE id=?", _dump(pending), asset_id)
+                event(asset_id, "review_required", reasons=pending)
 
     counts["assets"] = len(found)
     return dict(counts)

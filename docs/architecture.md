@@ -128,13 +128,31 @@ A path is a list of segments, so names containing dots or slashes are unambiguou
 
 A plug-in can also supply a **native ID**, such as a Postgres OID or an Iceberg table UUID. After each scan, assets are matched in this order:
 
-1. **Same locator:** it is the same asset. If the native ID changed, the asset was recreated, and a change event records that.
+1. **Same locator:** it is the same asset. If the native ID changed, the asset was recreated, and its generation goes up.
 2. **New locator, but the native ID of an asset that has disappeared:** the asset was renamed. It keeps its asset ID.
 3. **Neither matches:** it is a new asset.
 
 The locator comes first because many data pipelines rebuild a table by creating a replacement and swapping names. If the native ID came first, every rebuild would break consumer references.
 
-This has a cost: a recreated table keeps its grants even if its contents are now different. The change event lets owners review such cases. If two tables exchange names between scans, their identities are also exchanged.
+If two tables exchange names between scans, their identities are also exchanged.
+
+An asset ID alone does not say whether the asset has changed, so each asset also has two version numbers:
+
+| Number | Goes up when | Tells a consumer |
+|---|---|---|
+| **Generation** | The physical asset behind the ID was replaced | The data may be different |
+| **Schema version** | Fields, constraints or vector settings changed | A mapping may need checking |
+
+A consumer that stores a reference, such as an Ontyvia mapping, should store the asset ID, field names and both numbers. If either number has changed, it should check the mapping again.
+
+Some sources, such as Astra DB, give no native ID. There, an asset counts as replaced if it changed kind, or vanished and came back. A replacement between two scans cannot be detected.
+
+**What a change does to access:**
+
+- **Ordinary assets keep their grants.** Many pipelines rebuild tables every night, so asking for approval each time would lock consumers out.
+- **Sensitive assets pause** when they are replaced *or gain a field*. Nobody can read them until someone with `MANAGE` approves the new version. A new field matters as much as a replacement, because an old grant would expose it.
+
+Approval names the generation and schema version that were reviewed, so a later change is never approved unseen.
 
 When one physical table is reachable through two sources, Datyvia records two assets. An administrator can link them as `same_as`. The link is informational and does not share grants.
 
@@ -151,6 +169,8 @@ Every asset has the same small envelope plus optional **facets**. This avoids fo
   "name": "orders",
   "locator": { "path": ["public", "orders"] },
   "native_id": "16423",
+  "generation": 1,
+  "schema_version": 1,
   "status": "active",
   "last_seen_at": "2026-12-26T09:00:00Z",
   "facets": {
@@ -172,6 +192,8 @@ Every asset has the same small envelope plus optional **facets**. This avoids fo
 **Facets.** The initial set is `schema`, `constraints`, `vector`, `storage`, `statistics` and `profile`. Facets are versioned independently, so adding one does not affect existing plug-ins.
 
 **Types.** Each field carries a normalized type and the exact native type. If no normalized type fits, the value is `other`, and the native type is still available.
+
+**Metadata only.** Everyone who may browse an asset can see its descriptor, so it must never contain values from the data. The core rejects a scan that returns native properties the plug-in has not declared, nested values in them, or unknown facets without a prefix. Plug-ins cannot supply the `profile` facet, because profiles hold real values and need `READ`.
 
 **Schema origin.** A Postgres schema is `declared`. A document collection may have no declared schema, so any structure derived from a sample is marked `inferred`, along with the sample size.
 
@@ -230,10 +252,12 @@ The Catalog keeps a stored copy of technical metadata, because search, history a
 Rules for scans:
 
 - **Incomplete scans change nothing.** Results are applied only after the whole scan succeeds, so an asset is never marked `missing` by mistake.
+- **A newer scan wins.** If two scans overlap, results from the one that started first are discarded once the other has finished.
+- **Missing assets cannot be read.** Their metadata and history stay visible, but data operations fail with `STALE_METADATA` until a scan finds the asset again.
 - **Missing assets are kept for a retention period.** Their descriptions, grants and lineage return if the asset does.
 - **Discovery does not read business data.** Inferring a schema from documents is a separate operation that must be turned on for the source.
 
-Each detected change goes into an ordered **change feed**: `created`, `schema_changed`, `renamed`, `recreated`, `missing` or `restored`. Consumers read the feed from their last position. Ontyvia, for example, can use it to find mappings affected by a schema change.
+Each detected change goes into an ordered **change feed**: `created`, `schema_changed`, `renamed`, `recreated`, `missing`, `restored` or `review_required`. Consumers read the feed from their last position. Ontyvia, for example, can use it to find mappings affected by a schema change.
 
 ### 4.3 Three kinds of metadata
 
@@ -353,7 +377,7 @@ sequenceDiagram
 
 - **Denied requests are also audited.**
 - **Audit comes before access.** If the start record cannot be written, the read does not run. A start without an outcome shows that something failed midway.
-- **Results are paged.** Each page carries a cursor if more data is available. A cursor is tied to the caller and the request, and permission is checked again for every page.
+- **Results are paged.** Each page carries a cursor if more data is available. A cursor is tied to the caller, the request and the asset version, and permission is checked again for every page.
 - **Truncation is explicit.** If a limit cut the result short, the response says so.
 - **Values keep their precision.** Large integers and decimals must survive encoding.
 
@@ -394,11 +418,11 @@ The operations below are independent of any protocol. REST, a Python SDK, a CLI 
 | Group | Operations |
 |---|---|
 | Sources | Register, update, remove, check, scan |
-| Discovery | Search assets, get asset, list children, get schema history |
+| Discovery | Search assets, get asset with its generation and schema version, list children, get schema history |
 | References | Resolve a locator to an asset ID, and the reverse |
 | Capabilities | Get the capabilities of an asset |
 | Data | Read, search, retrieve, sample, profile, native query |
-| Governance | Manage descriptions, owners, tags, sensitivity and grants. Query audit records |
+| Governance | Manage descriptions, owners, tags, sensitivity and grants. Approve changed sensitive assets. Query audit records |
 | Lineage | Get upstream and downstream assets, report lineage |
 | Changes | Read the change feed from a position |
 
@@ -529,7 +553,7 @@ These are adopted for the prototype and can still be changed.
 |---|---|---|---|
 | D1 | Governance and lineage are core Catalog functions | Metadata only, with governance left to other tools | Agents need controlled access. Cost: a larger version 1 |
 | D2 | Store metadata and refresh it by scanning | Always read metadata live | Enables search, history and lineage. Cost: metadata can be out of date |
-| D3 | Opaque asset IDs, matched by locator first | Use the source path as the ID, or match by native ID first | References survive renames and rebuilds. Cost: recreated tables keep old grants |
+| D3 | Opaque asset IDs, matched by locator first | Use the source path as the ID, or match by native ID first | References survive renames and rebuilds. Cost: consumers must check the generation, and sensitive assets need approval after a change |
 | D4 | Small portable `read`, plus `native_query` | One full query language for all sources, or native queries only | Simple and predictable. Cost: joins need native queries |
 | D5 | `NATIVE_QUERY` is granted per source | Parse SQL to check each table | Honest about what can be enforced. Cost: broad access for those who have it |
 | D6 | One configured account per source | Pass each user's identity to the source | Works with every source. Cost: Datyvia alone enforces per-user rules |

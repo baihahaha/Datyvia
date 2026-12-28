@@ -224,3 +224,9 @@ __marimo__/
 
 # Datyvia local state (catalog database, signing key)
 .datyvia/
+
+# Local notes from ChatGPT
+FromChatGPT/
+
+# macOS
+.DS_Store

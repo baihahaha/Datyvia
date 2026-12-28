@@ -36,7 +36,7 @@ def test_missing_then_restored_keeps_curation(world):
     world.call("PATCH", f"/assets/{a}/metadata", json={"description": "kept"})
     assert scan(world, sid, table("s", "b")) == ["missing"]
     assert world.call("GET", "/assets?kind=table")["total"] == 1
-    assert scan(world, sid, table("s", "a"), table("s", "b")) == ["restored"]
+    assert scan(world, sid, table("s", "a"), table("s", "b")) == ["restored", "recreated"]
     assert world.call("GET", f"/assets/{a}")["description"] == "kept"
 
 
