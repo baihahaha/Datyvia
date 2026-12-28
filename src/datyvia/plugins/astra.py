@@ -30,6 +30,7 @@ class AstraPlugin(Plugin):
     manifest = Manifest(
         name="astra", version="0.1.0", description="Astra DB collections and tables",
         secrets={"endpoint": "Data API endpoint, starting with https://", "token": "Application token"},
+        native_properties={"lexical": "Whether keyword search is enabled", "partition_key": "Partition key columns"},
         capabilities={
             "read": OperationCapability(filter_operators=list(OPERATORS), pagination=True),
             "search": OperationCapability(modes=["vector", "keyword"], query_input=["vector", "text"],

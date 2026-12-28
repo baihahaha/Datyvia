@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from ..core.errors import DatyviaError, InvalidRequest, NotFound, PermissionDenied
-from ..core.models import AssetDescriptor, LineagePair
+from ..core.models import AssetDescriptor, LineagePair, ResolvedAsset
 from ..platform.db import Database, now
 from ..platform.identity import Caller
 from .discovery import apply_scan
@@ -41,10 +41,12 @@ class Catalog:
 
     # --- the Connector's only entry points ---
 
-    def resolve_and_authorize(self, caller: Caller, privilege: str, asset_id: str) -> tuple[SourceRef, AssetDescriptor]:
+    def resolve_and_authorize(self, caller: Caller, privilege: str, asset_id: str) -> tuple[SourceRef, ResolvedAsset]:
         self.governance.require(caller, privilege, asset_id)
         row = self._db.one("SELECT * FROM assets WHERE id=?", asset_id)
-        return self.source_ref(row["source_id"]), AssetDescriptor(
+        return self.source_ref(row["source_id"]), ResolvedAsset(
+            asset_id=asset_id, status=row["status"], generation=row["generation"],
+            schema_version=row["schema_version"],
             kind=row["kind"], path=json.loads(row["path"]), native_id=row["native_id"],
             facets=json.loads(row["facets"]), native_properties=json.loads(row["native_properties"]))
 
@@ -93,14 +95,18 @@ class Catalog:
 
     def scan(self, source_id: str, connector: DiscoveryPort) -> dict[str, int]:
         source = self.source_ref(source_id)
+        number = self._db.one("UPDATE sources SET scans_started=scans_started+1 WHERE id=?"
+                              " RETURNING scans_started", source_id)["scans_started"]
         try:
             found, lineage = connector.discover(source)
         except DatyviaError as e:
             # Nothing is applied, so a failed scan can never remove assets.
-            self._db.run("UPDATE sources SET last_scan_at=?,last_scan_status='failed',last_scan_error=? WHERE id=?",
-                         now(), f"{e.code}: {e.message}", source_id)
+            self._db.run("UPDATE sources SET last_scan_at=?,last_scan_status='failed',last_scan_error=?"
+                         " WHERE id=? AND scan_applied<?", now(), f"{e.code}: {e.message}", source_id, number)
             raise
-        result = apply_scan(self._db, source_id, found, lineage)
+        result = apply_scan(self._db, self.governance, source_id, number, found, lineage)
+        if "superseded" in result:
+            return result
         self._db.run("UPDATE sources SET last_scan_at=?,last_scan_status='ok',last_scan_error=NULL WHERE id=?",
                      now(), source_id)
         return result
@@ -118,7 +124,8 @@ class Catalog:
             "asset_id": row["id"], "source_id": row["source_id"], "source": row["source"],
             "parent_id": row["parent_id"], "kind": row["kind"], "name": row["name"],
             "locator": {"path": json.loads(row["path"])}, "status": row["status"],
-            "last_seen_at": row["last_seen_at"], **self.governance.curated(row["id"]),
+            "last_seen_at": row["last_seen_at"], "generation": row["generation"],
+            "schema_version": row["schema_version"], **self.governance.curated(row["id"]),
         }
 
     def get_asset(self, caller: Caller, asset_id: str) -> dict[str, Any]:
@@ -130,11 +137,13 @@ class Catalog:
         result = {**self._public(row), "native_id": row["native_id"], "facets": json.loads(row["facets"]),
                   "native_properties": json.loads(row["native_properties"]),
                   "treated_as_sensitive": self.governance.is_sensitive(asset_id),
+                  "review_required": self.governance.pending_review(asset_id),
                   "can_read": self.governance.allows(caller, "READ", asset_id),
                   "can_manage": self.governance.allows(caller, "MANAGE", asset_id)}
         # A profile holds real values, so it needs READ like the data itself.
         if result["can_read"]:
-            p = self._db.one("SELECT * FROM profiles WHERE asset_id=?", asset_id)
+            p = self._db.one("SELECT * FROM profiles WHERE asset_id=? AND generation=? AND schema_version=?",
+                             asset_id, row["generation"], row["schema_version"])
             if p:
                 result["facets"]["profile"] = {**json.loads(p["result"]), "profiled_at": p["profiled_at"]}
         return result
@@ -173,12 +182,13 @@ class Catalog:
                             f" WHERE {where} ORDER BY a.name", parent_id)
         return [self._public(r) for r in rows if self.governance.allows(caller, "BROWSE", r["id"])]
 
-    def resolve(self, caller: Caller, source: str, path: list[str]) -> str:
-        r = self._db.one("SELECT a.id FROM assets a JOIN sources s ON s.id=a.source_id WHERE (s.name=? OR s.id=?)"
+    def resolve(self, caller: Caller, source: str, path: list[str]) -> dict[str, Any]:
+        r = self._db.one("SELECT a.id, a.generation, a.schema_version, a.status FROM assets a JOIN sources s ON s.id=a.source_id WHERE (s.name=? OR s.id=?)"
                          " AND a.path=?", source, source, json.dumps(path, separators=(",", ":")))
         if not r or not self.governance.allows(caller, "BROWSE", r["id"]):
             raise NotFound("no asset at that location")
-        return r["id"]
+        return {"asset_id": r["id"], "generation": r["generation"], "schema_version": r["schema_version"],
+                "status": r["status"]}
 
     def history(self, caller: Caller, asset_id: str) -> list[dict[str, Any]]:
         self.governance.require(caller, "BROWSE", asset_id)
@@ -193,5 +203,8 @@ class Catalog:
         # The position moves past hidden events too, so a reader never gets stuck.
         return {"changes": visible, "position": rows[-1]["seq"] if rows else after}
 
-    def save_profile(self, asset_id: str, result: dict[str, Any]) -> None:
-        self._db.run("INSERT OR REPLACE INTO profiles VALUES (?,?,?)", asset_id, json.dumps(result), now())
+    def save_profile(self, asset: ResolvedAsset, result: dict[str, Any]) -> None:
+        """Kept with the version it describes, so it disappears once that changes."""
+        self._db.run("INSERT OR REPLACE INTO profiles (asset_id,result,profiled_at,generation,schema_version)"
+                     " VALUES (?,?,?,?,?)", asset.asset_id, json.dumps(result), now(),
+                     asset.generation, asset.schema_version)
