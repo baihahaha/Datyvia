@@ -61,6 +61,26 @@ CREATE TABLE IF NOT EXISTS audit (
 """
 
 
+# Applied in order to any catalog, new or existing. Append only.
+MIGRATIONS = [
+    [
+        # Lifecycle: which physical asset this is, and which structure it has.
+        "ALTER TABLE assets ADD COLUMN generation INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE assets ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 1",
+        "UPDATE assets SET schema_version = COALESCE("
+        "(SELECT MAX(version) FROM schema_versions v WHERE v.asset_id = assets.id), 1)",
+        # Why an owner must approve the asset again, as a JSON list. NULL when settled.
+        "ALTER TABLE assets ADD COLUMN review TEXT",
+        # Profiles saved before this have no known version, so 0 never matches.
+        "ALTER TABLE profiles ADD COLUMN generation INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE profiles ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 0",
+        # Scan order, so a slow old scan cannot overwrite a newer one.
+        "ALTER TABLE sources ADD COLUMN scans_started INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE sources ADD COLUMN scan_applied INTEGER NOT NULL DEFAULT 0",
+    ],
+]
+
+
 def now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
 
@@ -75,6 +95,12 @@ class Database:
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(SCHEMA)
+        with self.transaction():  # read the version inside, in case two processes start together
+            version = self.one("PRAGMA user_version")[0]
+            for statements in MIGRATIONS[version:]:
+                for statement in statements:
+                    self.run(statement)
+            self.run(f"PRAGMA user_version = {len(MIGRATIONS)}")
 
     def all(self, sql: str, *args: Any) -> list[sqlite3.Row]:
         with self._lock:

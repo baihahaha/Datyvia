@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import tempfile
@@ -65,6 +66,9 @@ def world(tmp_path):
 def pg_dsn():
     """A throwaway Postgres server on a private socket, with no network port."""
     if not shutil.which("initdb"):
+        # CI sets this, so a missing server fails there instead of hiding the tests.
+        if os.environ.get("DATYVIA_REQUIRE_POSTGRES"):
+            pytest.fail("Postgres server binaries are required here but not installed")
         pytest.skip("Postgres server binaries are not installed")
     home = Path(tempfile.mkdtemp(prefix="dty", dir="/tmp"))  # socket paths must be short
     data = home / "d"

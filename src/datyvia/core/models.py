@@ -22,7 +22,12 @@ class Strict(BaseModel):
 
 
 class AssetDescriptor(BaseModel):
-    """What a plug-in reports about one asset during discovery."""
+    """What a plug-in reports about one asset during discovery.
+
+    This is metadata only. Anyone who may browse the asset can see all of it, so
+    it must never hold values from the data itself. `core.metadata` checks every
+    scan against the contract.
+    """
 
     kind: str
     path: list[str]
@@ -41,6 +46,15 @@ class AssetDescriptor(BaseModel):
 
     def primary_key(self) -> list[str]:
         return self.facets.get("constraints", {}).get("primary_key", [])
+
+
+class ResolvedAsset(AssetDescriptor):
+    """A cataloged asset, with the lifecycle state known when it was resolved."""
+
+    asset_id: str
+    status: str
+    generation: int
+    schema_version: int
 
 
 class DiscoveryPage(BaseModel):

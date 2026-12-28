@@ -30,17 +30,23 @@ from .models import (
     SearchRequest,
 )
 
-CONTRACT_VERSION = 1
+# 2: native properties must be declared, and standard facets are validated.
+CONTRACT_VERSION = 2
 
 
 class Manifest(BaseModel):
     name: str
     version: str
-    contract_version: int = CONTRACT_VERSION
+    # The version the plug-in was written for. It has no default, because one
+    # would always match and hide an outdated plug-in.
+    contract_version: int
     description: str
     # Names a source registration must supply, with a short explanation of each.
     secrets: dict[str, str]
     config: dict[str, str] = {}
+    # Native properties that discovery may return. Everyone who may browse an
+    # asset can see them, so they must not hold values from the data.
+    native_properties: dict[str, str] = {}
     # The most that any asset of this source type can support.
     capabilities: Capabilities
 

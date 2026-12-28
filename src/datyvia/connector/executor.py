@@ -13,10 +13,11 @@ from typing import Any, Callable
 
 from ..catalog.service import Catalog, SourceRef
 from ..core.errors import (DatyviaError, InvalidRequest, NotFound, PermissionDenied, SourceError,
-                           UnsupportedCapability)
+                           StaleMetadata, UnsupportedCapability)
 from ..core.models import (AssetDescriptor, Capabilities, Condition, Limits, LineagePair, NativeQueryRequest,
-                           ProfileRequest, ReadRequest, ResultPage, RetrieveRequest, SampleRequest,
+                           ProfileRequest, ReadRequest, ResolvedAsset, ResultPage, RetrieveRequest, SampleRequest,
                            SearchRequest, narrow)
+from ..core.metadata import validate_scan
 from ..core.plugin import Session
 from ..platform.audit import Audit
 from ..platform.identity import Caller
@@ -75,6 +76,8 @@ class Connector:
     # --- used by the Catalog ---
 
     def discover(self, source: SourceRef) -> tuple[list[AssetDescriptor], list[LineagePair]]:
+        declared = self.registry.get(source.plugin).manifest.native_properties
+
         def work(session: Session):
             found: list[AssetDescriptor] = []
             cursor = None
@@ -83,6 +86,8 @@ class Connector:
                 found += page.assets
                 cursor = page.next_cursor
                 if cursor is None:
+                    if problem := validate_scan(found, declared):
+                        raise SourceError(f"the {source.plugin} plug-in returned invalid metadata: {problem}")
                     return found, session.extract_lineage()
         return self.connections.run(source, work)
 
@@ -102,7 +107,9 @@ class Connector:
 
     # --- capabilities ---
 
-    def _capabilities(self, source: SourceRef, asset: AssetDescriptor) -> Capabilities:
+    def _capabilities(self, source: SourceRef, asset: ResolvedAsset) -> Capabilities:
+        if asset.status != "active":
+            return {}
         plugin = self.registry.get(source.plugin)
         return narrow(plugin.manifest.capabilities, plugin.capabilities(asset))
 
@@ -113,9 +120,10 @@ class Connector:
     # --- data operations ---
 
     def read(self, caller: Caller, asset_id: str, req: ReadRequest) -> ResultPage:
-        binding = _digest([caller.id, asset_id, req.model_dump(exclude={"cursor"})])
-
-        def work(session: Session, asset: AssetDescriptor) -> ResultPage:
+        def work(session: Session, asset: ResolvedAsset) -> ResultPage:
+            # A cursor from before a rebuild or schema change must not continue.
+            binding = _digest([caller.id, asset_id, asset.generation, asset.schema_version,
+                               req.model_dump(exclude={"cursor"})])
             inner = req.model_copy(update={"cursor": self._open(req.cursor, binding)})
             page = session.read(asset, inner, self._limits)
             if page.next_cursor:
@@ -133,10 +141,12 @@ class Connector:
         return self._run(caller, "sample", asset_id, req, lambda s, a: s.sample(a, req, self._limits))
 
     def profile(self, caller: Caller, asset_id: str, req: ProfileRequest) -> ResultPage:
-        page = self._run(caller, "profile", asset_id, req, lambda s, a: s.profile(a, req, self._limits))
-        if req.fields is None:  # keep only complete profiles
-            self._catalog.save_profile(asset_id, page.model_dump(include={"fields", "rows", "notes"}))
-        return page
+        def work(session: Session, asset: ResolvedAsset) -> ResultPage:
+            page = session.profile(asset, req, self._limits)
+            if req.fields is None:  # keep only complete profiles
+                self._catalog.save_profile(asset, page.model_dump(include={"fields", "rows", "notes"}))
+            return page
+        return self._run(caller, "profile", asset_id, req, work)
 
     def native_query(self, caller: Caller, source_id: str, req: NativeQueryRequest) -> ResultPage:
         detail = {"query_sha256": hashlib.sha256(req.query.encode()).hexdigest(), "limit": req.limit}
@@ -151,9 +161,12 @@ class Connector:
         return self._audited(caller, "native_query", source_id, detail, prepare)
 
     def _run(self, caller: Caller, operation: str, asset_id: str, req: Any,
-             work: Callable[[Session, AssetDescriptor], ResultPage]) -> ResultPage:
+             work: Callable[[Session, ResolvedAsset], ResultPage]) -> ResultPage:
         def prepare():
             source, asset = self._catalog.resolve_and_authorize(caller, "READ", asset_id)
+            if asset.status != "active":
+                raise StaleMetadata(f"'{asset.name}' was not found in the source by the last scan."
+                                    " Its data cannot be used until a scan finds it again.")
             _validate(operation, req, asset, self._capabilities(source, asset))
             return source, "/".join([source.name, *asset.path]), lambda s: work(s, asset)
         return self._audited(caller, operation, asset_id, _describe(req), prepare)
@@ -199,7 +212,7 @@ class Connector:
                     return inner
         except ValueError:
             pass
-        raise InvalidRequest("the cursor is not valid for this caller and request")
+        raise InvalidRequest("the cursor is not valid for this caller, request and asset version")
 
 
 def _digest(value: Any) -> str:

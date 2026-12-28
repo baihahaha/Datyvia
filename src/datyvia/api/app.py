@@ -44,6 +44,11 @@ class CuratedIn(Strict):
     sensitive_fields: list[str] = []
 
 
+class ApproveIn(Strict):
+    generation: int
+    schema_version: int
+
+
 class GrantIn(Strict):
     principal_id: str
     privilege: Literal["BROWSE", "READ", "NATIVE_QUERY", "MANAGE"]
@@ -168,8 +173,8 @@ def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAP
         return catalog.search(who, q, kind, tag, source_id, include_missing, limit, offset)
 
     @app.post("/v1/resolve")
-    def resolve(body: ResolveIn, who: Who) -> dict[str, str]:
-        return {"asset_id": catalog.resolve(who, body.source, body.path)}
+    def resolve(body: ResolveIn, who: Who) -> dict[str, Any]:
+        return catalog.resolve(who, body.source, body.path)
 
     @app.get("/v1/assets/{asset_id}")
     def asset(asset_id: str, who: Who) -> dict[str, Any]:
@@ -227,6 +232,11 @@ def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAP
         result = gov.update_curated(who, asset_id, given)
         record(who, "update_metadata", asset_id, fields=sorted(given))
         return result
+
+    @app.post("/v1/assets/{asset_id}/approve", status_code=204)
+    def approve(asset_id: str, body: ApproveIn, who: Who) -> None:
+        gov.approve(who, asset_id, body.generation, body.schema_version)
+        record(who, "approve", asset_id, generation=body.generation, schema_version=body.schema_version)
 
     @app.get("/v1/grants")
     def grants(target_id: str, who: Who) -> list[dict[str, Any]]:
