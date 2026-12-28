@@ -5,6 +5,7 @@ Assertion messages never include data values, so this is safe on real sources.
 
 import json
 
+from datyvia.core.metadata import validate_scan
 from datyvia.core.models import Limits, ReadRequest, SampleRequest, narrow
 
 
@@ -19,12 +20,8 @@ def discover_all(session):
 
 
 def check_discovery(plugin, assets):
-    seen = set()
+    assert validate_scan(assets, plugin.manifest.native_properties) is None
     for a in assets:
-        path = tuple(a.path)
-        assert path not in seen, "duplicate path"
-        assert len(path) == 1 or path[:-1] in seen, "parent must come before child"
-        seen.add(path)
         json.dumps(a.model_dump())
         caps = plugin.capabilities(a)
         assert narrow(plugin.manifest.capabilities, caps) == caps, "asset claims more than its plug-in"

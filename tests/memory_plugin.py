@@ -18,13 +18,13 @@ class MemoryTable(AssetDescriptor):
 
 def table(*path, native_id=None, fields=("id", "name"), rows=()):
     a = MemoryTable(kind="table", path=list(path), native_id=native_id, facets={
-        "schema": {"origin": "declared", "fields": [{"name": f, "type": "string", "native_type": "s"} for f in fields]}})
+        "schema": {"origin": "declared", "fields": [{"name": f, "type": "string", "native_type": "s", "nullable": True} for f in fields]}})
     a._rows = [list(r) for r in rows]
     return a
 
 
 class MemoryPlugin(Plugin):
-    manifest = Manifest(name="memory", version="1", description="test", secrets={"password": "any"}, capabilities=CAPS)
+    manifest = Manifest(name="memory", version="1", contract_version=2, description="test", secrets={"password": "any"}, capabilities=CAPS)
 
     def __init__(self):
         self.assets, self.lineage, self.fail_after, self.calls, self.error = [], [], None, 0, None

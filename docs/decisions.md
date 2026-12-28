@@ -50,6 +50,8 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | B10 | Missing assets can be browsed but not read | The core must not depend on each source to refuse |
 | B11 | When scans overlap, the one that started later wins | A slow old scan could otherwise mark existing tables as missing |
 | B12 | Plug-ins must declare every native property they return | Anyone who may browse can see them, so data must not slip in |
+| B13 | One malformed asset fails the whole scan | Consumers never see metadata that breaks the contract. The cost is that a faulty plug-in blocks updates for its source |
+| B14 | Plug-ins must state the contract version they were written for, now 2 | An outdated plug-in is refused at startup instead of failing later |
 
 ## Open questions
 

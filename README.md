@@ -70,3 +70,5 @@ The core does not change. [tests/memory_plugin.py](tests/memory_plugin.py) is a 
 uv run pytest -n 4           # local; Postgres tests need the Postgres server binaries
 uv run pytest -m live -n 2   # read-only checks against the sources in .env
 ```
+
+GitHub runs the local tests for every pull request and every push to `main`. It never contacts a real source.
