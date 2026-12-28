@@ -175,13 +175,14 @@ Every asset has the same small envelope plus optional **facets**. This avoids fo
   "last_seen_at": "2026-12-26T09:00:00Z",
   "facets": {
     "schema": {
+      "version": 1,
       "origin": "declared",
       "fields": [
         { "name": "id", "type": "int64", "native_type": "bigint", "nullable": false },
         { "name": "total", "type": "decimal", "native_type": "numeric(12,2)", "nullable": true }
       ]
     },
-    "constraints": { "primary_key": ["id"] }
+    "constraints": { "version": 1, "primary_key": ["id"] }
   },
   "native_properties": {}
 }
@@ -189,11 +190,15 @@ Every asset has the same small envelope plus optional **facets**. This avoids fo
 
 **Kinds.** The initial set is `container`, `table`, `view`, `collection`, `object_store`, `object_group`, `object`, `topic` and `api_resource`. A plug-in can add a namespaced kind, such as `acme.graph`. Consumers that do not recognize a kind can still use the envelope and facets.
 
-**Facets.** The initial set is `schema`, `constraints`, `vector`, `storage`, `statistics` and `profile`. Facets are versioned independently, so adding one does not affect existing plug-ins.
+**Facets.** The standard facets are `schema`, `constraints`, `vector`, `statistics` and `profile`. Each has a fixed format and its own `version`. Within a version, only optional members may be added. A `storage` facet will be defined with the first object store, when there is a real source to test it against.
+
+A plug-in can add its own facet if the name has a prefix, such as `acme.graph`. The core stores it without checking its contents, so consumers should treat it as specific to that plug-in.
+
+**Validation.** The core checks every scan against this contract: known kinds and types, unique paths, parents before children, and keys that point at declared fields. One malformed asset fails the whole scan, and the catalog keeps its previous state. The formats are defined in `src/datyvia/core/metadata.py`.
 
 **Types.** Each field carries a normalized type and the exact native type. If no normalized type fits, the value is `other`, and the native type is still available.
 
-**Metadata only.** Everyone who may browse an asset can see its descriptor, so it must never contain values from the data. The core rejects a scan that returns native properties the plug-in has not declared, nested values in them, or unknown facets without a prefix. Plug-ins cannot supply the `profile` facet, because profiles hold real values and need `READ`.
+**Metadata only.** Everyone who may browse an asset can see its descriptor, so it must never contain values from the data. The core rejects a scan that returns native properties the plug-in has not declared, or nested values in them. Plug-ins cannot supply the `profile` facet, because profiles hold real values and need `READ`.
 
 **Schema origin.** A Postgres schema is `declared`. A document collection may have no declared schema, so any structure derived from a sample is marked `inferred`, along with the sample size.
 

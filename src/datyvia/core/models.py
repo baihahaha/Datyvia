@@ -25,8 +25,8 @@ class AssetDescriptor(BaseModel):
     """What a plug-in reports about one asset during discovery.
 
     This is metadata only. Anyone who may browse the asset can see all of it, so
-    it must never hold values from the data itself. `check_metadata_only`
-    enforces what can be checked.
+    it must never hold values from the data itself. `core.metadata` checks every
+    scan against the contract.
     """
 
     kind: str
@@ -65,28 +65,6 @@ class DiscoveryPage(BaseModel):
 class LineagePair(BaseModel):
     upstream: list[str]
     downstream: list[str]
-
-
-STANDARD_FACETS = {"schema", "constraints", "vector", "storage", "statistics"}
-
-
-def check_metadata_only(asset: AssetDescriptor, declared: dict[str, str]) -> str | None:
-    """Return a problem if a descriptor breaks the metadata contract.
-
-    Native properties must be declared in the manifest and be simple values, so
-    records cannot slip into metadata unnoticed.
-    """
-    if extra := sorted(set(asset.native_properties) - set(declared)):
-        return f"undeclared native properties: {', '.join(extra)}"
-    simple = (str, int, float, bool, type(None))
-    for name, value in asset.native_properties.items():
-        if not (isinstance(value, simple) or
-                (isinstance(value, list) and all(isinstance(v, simple) for v in value))):
-            return f"native property '{name}' must be a simple value or a list of simple values"
-    # `profile` is missing on purpose: it holds real values and needs READ.
-    if extra := sorted(f for f in asset.facets if f not in STANDARD_FACETS and "." not in f):
-        return f"unknown facets: {', '.join(extra)}. A plug-in's own facet needs a prefix, such as acme.{extra[0]}"
-    return None
 
 
 # --- Capabilities -----------------------------------------------------------

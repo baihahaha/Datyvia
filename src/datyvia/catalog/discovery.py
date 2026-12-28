@@ -18,8 +18,10 @@ def _dump(value: Any) -> str:
 
 
 def _structure(facets: dict[str, Any]) -> str:
-    """The parts whose change matters to consumers. Row estimates do not count."""
-    return _dump({k: facets[k] for k in ("schema", "constraints", "vector") if k in facets})
+    """The parts whose change matters to consumers. Row estimates do not count,
+    and neither does a new contract version, which changes no asset."""
+    return _dump({k: {name: v for name, v in facets[k].items() if name != "version"}
+                  for k in ("schema", "constraints", "vector") if k in facets})
 
 
 def _is_new_generation(old: dict[str, Any], asset: AssetDescriptor) -> bool:

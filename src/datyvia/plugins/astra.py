@@ -28,7 +28,7 @@ MAX_SEARCH = 1000
 
 class AstraPlugin(Plugin):
     manifest = Manifest(
-        name="astra", version="0.1.0", description="Astra DB collections and tables",
+        name="astra", version="0.1.0", contract_version=2, description="Astra DB collections and tables",
         secrets={"endpoint": "Data API endpoint, starting with https://", "token": "Application token"},
         native_properties={"lexical": "Whether keyword search is enabled", "partition_key": "Partition key columns"},
         capabilities={

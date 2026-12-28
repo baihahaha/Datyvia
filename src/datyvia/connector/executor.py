@@ -16,7 +16,8 @@ from ..core.errors import (DatyviaError, InvalidRequest, NotFound, PermissionDen
                            StaleMetadata, UnsupportedCapability)
 from ..core.models import (AssetDescriptor, Capabilities, Condition, Limits, LineagePair, NativeQueryRequest,
                            ProfileRequest, ReadRequest, ResolvedAsset, ResultPage, RetrieveRequest, SampleRequest,
-                           SearchRequest, check_metadata_only, narrow)
+                           SearchRequest, narrow)
+from ..core.metadata import validate_scan
 from ..core.plugin import Session
 from ..platform.audit import Audit
 from ..platform.identity import Caller
@@ -82,12 +83,11 @@ class Connector:
             cursor = None
             while True:
                 page = session.discover(cursor)
-                for asset in page.assets:
-                    if problem := check_metadata_only(asset, declared):
-                        raise SourceError(f"the {source.plugin} plug-in returned invalid metadata: {problem}")
                 found += page.assets
                 cursor = page.next_cursor
                 if cursor is None:
+                    if problem := validate_scan(found, declared):
+                        raise SourceError(f"the {source.plugin} plug-in returned invalid metadata: {problem}")
                     return found, session.extract_lineage()
         return self.connections.run(source, work)
 
