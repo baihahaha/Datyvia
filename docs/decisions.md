@@ -1,6 +1,6 @@
 # Datyvia Decisions and Open Questions
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 
 This file records what was decided for the first prototype, and what is still open. The design itself is in [architecture.md](architecture.md), and decisions D1 to D10 are explained in its section 11.
 
@@ -51,7 +51,15 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | B11 | When scans overlap, the one that started later wins | A slow old scan could otherwise mark existing tables as missing |
 | B12 | Plug-ins must declare every native property they return | Anyone who may browse can see them, so data must not slip in |
 | B13 | One malformed asset fails the whole scan | Consumers never see metadata that breaks the contract. The cost is that a faulty plug-in blocks updates for its source |
-| B14 | Plug-ins must state the contract version they were written for, now 2 | An outdated plug-in is refused at startup instead of failing later |
+| B14 | Plug-ins must state the contract version they were written for, now 3 | An outdated plug-in is refused at startup instead of failing later |
+| B15 | A view is paused while a sensitive asset it draws on awaits approval | The view itself does not change, yet it would show the new data. Approving the asset resumes its views |
+| B16 | A scan can add sensitivity but never remove it | Renaming a table away or redefining a view would otherwise expose its data. The cost is that an owner must sometimes clear a mark by hand |
+| B17 | Every read of a sensitive Postgres table checks that it is still the cataloged one | Scans run daily, so a replacement could otherwise be read for hours. The cost is one small extra query |
+| B18 | Plug-ins cannot add their own facets for now | Nothing could check what they expose, and no plug-in needs one |
+| B19 | `can_read` means the caller can read the asset right now | It is false for missing and paused assets, and their stored profile is hidden |
+| B20 | Data requests can name the asset version they expect | A saved mapping must not read data that now means something else. It is optional, so exploring stays simple |
+| B21 | A changed comment is not a new schema version | It would end every saved reference for no reason |
+| B22 | Empty values sort last in both directions | Sources differ, so consumers need one rule |
 
 ## Open questions
 
@@ -90,5 +98,7 @@ Each question has a current answer that the prototype follows.
 - **Vector search on Astra DB tables** is not supported yet. Collections are.
 - **A paused sensitive asset can still be read through a native query**, because native queries bypass asset permissions.
 - **New content without a declared field goes unnoticed.** This affects document collections, and Astra DB tables replaced between two scans.
+- **A redefined Postgres view goes unnoticed until the next scan**, because `CREATE OR REPLACE VIEW` keeps the view's identity.
+- **Views that read through a function have incomplete lineage**, so a changed table behind the function does not pause them.
 - **Missing assets are never purged**, and asset search checks every asset in turn.
 - **Lineage has gaps** wherever a pipeline does not report to Datyvia.

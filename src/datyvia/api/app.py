@@ -108,13 +108,15 @@ def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAP
     @app.exception_handler(DatyviaError)
     def on_error(_: Request, e: DatyviaError) -> JSONResponse:
         headers = {"Retry-After": str(e.retry_after)} if e.retry_after else None
-        return JSONResponse({"error": {"code": e.code, "message": e.message, "retry_after": e.retry_after}},
+        return JSONResponse({"error": {"code": e.code, "message": e.message, "retry_after": e.retry_after,
+                                       "details": e.details}},
                             e.http_status, headers)
 
     @app.exception_handler(RequestValidationError)
     def on_invalid(_: Request, e: RequestValidationError) -> JSONResponse:
         text = "; ".join(f"{'.'.join(str(p) for p in x['loc'][1:])}: {x['msg']}" for x in e.errors())
-        return JSONResponse({"error": {"code": "INVALID_REQUEST", "message": text, "retry_after": None}}, 400)
+        return JSONResponse({"error": {"code": "INVALID_REQUEST", "message": text, "retry_after": None,
+                                       "details": None}}, 400)
 
     @app.get("/", include_in_schema=False)
     def ui() -> FileResponse:

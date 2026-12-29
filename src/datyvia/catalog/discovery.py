@@ -18,10 +18,15 @@ def _dump(value: Any) -> str:
 
 
 def _structure(facets: dict[str, Any]) -> str:
-    """The parts whose change matters to consumers. Row estimates do not count,
-    and neither does a new contract version, which changes no asset."""
-    return _dump({k: {name: v for name, v in facets[k].items() if name != "version"}
-                  for k in ("schema", "constraints", "vector") if k in facets})
+    """The parts whose change matters to consumers, who may refuse to use another
+    version. Row estimates and field comments do not count, and neither does a
+    new contract version, which changes no asset."""
+    parts = {k: {name: v for name, v in facets[k].items() if name != "version"}
+             for k in ("schema", "constraints", "vector") if k in facets}
+    if "schema" in parts:
+        parts["schema"]["fields"] = [{k: v for k, v in f.items() if k != "description"}
+                                     for f in parts["schema"]["fields"]]
+    return _dump(parts)
 
 
 def _is_new_generation(old: dict[str, Any], asset: AssetDescriptor) -> bool:
@@ -42,6 +47,14 @@ def _new_fields(old_facets: str, asset: AssetDescriptor) -> list[str]:
     before = json.loads(old_facets).get("schema", {}).get("fields", [])
     known = {f["name"] for f in before}
     return [f["name"] for f in asset.facets.get("schema", {}).get("fields", []) if f["name"] not in known]
+
+
+def _upstreams(db: Database, source_id: str) -> dict[str, set[str]]:
+    result: dict[str, set[str]] = {}
+    for r in db.all("SELECT upstream, downstream FROM lineage WHERE origin='extracted' AND downstream IN"
+                    " (SELECT id FROM assets WHERE source_id=?)", source_id):
+        result.setdefault(r["downstream"], set()).add(r["upstream"])
+    return result
 
 
 def apply_scan(db: Database, governance: Governance, source_id: str, scan_number: int,
@@ -69,6 +82,15 @@ def apply_scan(db: Database, governance: Governance, source_id: str, scan_number
         # Only assets that vanished from their old location can have been renamed.
         vanished = {r["native_id"]: r for r in existing if r["native_id"] and r["path"] not in found_paths}
         ids: dict[str, str] = {}
+        # A scan may add protection but never remove it. Only a person can.
+        was_sensitive = {r["id"] for r in existing if governance.is_sensitive(r["id"])}
+        holder = {r["native_id"]: r["id"] for r in existing if r["native_id"]}
+        drew_on = _upstreams(db, source_id)
+
+        def keep_sensitive(asset_id: str, path: list[str]) -> None:
+            db.run("INSERT INTO curated (asset_id,sensitive) VALUES (?,1)"
+                   " ON CONFLICT (asset_id) DO UPDATE SET sensitive=1", asset_id)
+            event(asset_id, "sensitivity_kept", path=path)
 
         for asset in sorted(found, key=lambda a: len(a.path)):
             path = _dump(asset.path)
@@ -84,6 +106,9 @@ def apply_scan(db: Database, governance: Governance, source_id: str, scan_number
                        _dump(asset.native_properties), "active", at, at)
                 db.run("INSERT INTO schema_versions VALUES (?,1,?,?)", asset_id, structure, at)
                 event(asset_id, "created", path=asset.path)
+                # A known table renamed away while a new one took its place.
+                if asset.native_id and holder.get(asset.native_id) in was_sensitive:
+                    keep_sensitive(asset_id, asset.path)
             else:
                 asset_id = old["id"]
                 generation, version = old["generation"], old["schema_version"]
@@ -121,7 +146,15 @@ def apply_scan(db: Database, governance: Governance, source_id: str, scan_number
             if up and down and up != down:
                 db.run("INSERT OR REPLACE INTO lineage VALUES (?,?,'extracted','',?)", up, down, at)
 
-        # Checked last, because sensitivity can come from the new lineage or container.
+        # From here on, sensitivity reflects the new containers and lineage.
+        paths = {asset_id: json.loads(path) for path, asset_id in ids.items()}
+        for asset_id in sorted(was_sensitive & seen, key=lambda i: paths[i]):
+            if not governance.is_sensitive(asset_id):
+                keep_sensitive(asset_id, paths[asset_id])
+        known = {r["id"] for r in existing}
+        for asset_id, sources in _upstreams(db, source_id).items():
+            if asset_id in known and any(governance.is_sensitive(s) for s in sources - drew_on.get(asset_id, set())):
+                reasons.setdefault(asset_id, []).append("It now draws on other sensitive data.")
         for asset_id, why in reasons.items():
             if governance.is_sensitive(asset_id):
                 pending = json.loads(db.one("SELECT review FROM assets WHERE id=?", asset_id)["review"] or "[]")

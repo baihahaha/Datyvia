@@ -226,12 +226,6 @@ def test_scan_refuses_data_in_metadata(world, bad):
     assert "SECRET-ROW" not in json.dumps(world.call("GET", "/sources"))
 
 
-def test_plugin_may_add_its_own_facet(world):
-    sid = world.source(t())
-    rescan(world, sid, AssetDescriptor(kind="table", path=["s", "x"], facets={"acme.graph": {"nodes": 3}}))
-    assert world.call("GET", f"/assets/{world.id('s', 'x')}")["facets"]["acme.graph"] == {"nodes": 3}
-
-
 def test_browse_never_shows_rows(world):
     sid = world.source(t(rows=[("1", "SECRET-ROW")]))
     pid, token = world.principal("agent")

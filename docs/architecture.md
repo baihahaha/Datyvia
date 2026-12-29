@@ -192,9 +192,9 @@ Every asset has the same small envelope plus optional **facets**. This avoids fo
 
 **Facets.** The standard facets are `schema`, `constraints`, `vector`, `statistics` and `profile`. Each has a fixed format and its own `version`. Within a version, only optional members may be added. A `storage` facet will be defined with the first object store, when there is a real source to test it against.
 
-A plug-in can add its own facet if the name has a prefix, such as `acme.graph`. The core stores it without checking its contents, so consumers should treat it as specific to that plug-in.
+Plug-ins cannot add facets of their own yet. The core could not check what such a facet exposes, and everyone who may browse the asset would see it. If a real source needs one, it will come with a registered format.
 
-**Validation.** The core checks every scan against this contract: known kinds and types, unique paths, parents before children, and keys that point at declared fields. One malformed asset fails the whole scan, and the catalog keeps its previous state. The formats are defined in `src/datyvia/core/metadata.py`.
+**Validation.** The core checks every scan against this contract: known kinds, facets and exact types, unique paths, parents before children, and keys that point at declared fields. One malformed asset fails the whole scan, and the catalog keeps its previous state. The formats are defined in `src/datyvia/core/metadata.py`.
 
 **Types.** Each field carries a normalized type and the exact native type. If no normalized type fits, the value is `other`, and the native type is still available.
 
@@ -262,7 +262,7 @@ Rules for scans:
 - **Missing assets are kept for a retention period.** Their descriptions, grants and lineage return if the asset does.
 - **Discovery does not read business data.** Inferring a schema from documents is a separate operation that must be turned on for the source.
 
-Each detected change goes into an ordered **change feed**: `created`, `schema_changed`, `renamed`, `recreated`, `missing`, `restored` or `review_required`. Consumers read the feed from their last position. Ontyvia, for example, can use it to find mappings affected by a schema change.
+Each detected change goes into an ordered **change feed**: `created`, `schema_changed`, `renamed`, `recreated`, `missing`, `restored`, `review_required` or `sensitivity_kept`. Consumers read the feed from their last position. Ontyvia, for example, can use it to find mappings affected by a schema change.
 
 ### 4.3 Three kinds of metadata
 
@@ -289,6 +289,8 @@ Grants connect a user, group or service to a privilege on a source, container or
 | `WRITE` | Reserved for future mutation |
 
 - **Sensitive assets need a direct grant.** If an asset or any of its fields is marked sensitive, an inherited `READ` is not enough. This gives the mark a real effect before column-level permissions exist. Assets inside a sensitive container, and views over a sensitive asset, are treated the same way.
+- **Views wait for their tables.** While a changed sensitive asset awaits approval, every view that draws on it is paused too, directly or through other views. Approving the asset resumes them all. A view that starts drawing on other sensitive data needs its own approval. Only extracted lineage counts, because reported lineage describes copies made in the past.
+- **A scan never removes protection.** If a rename, a move or a new view definition would make a sensitive asset ordinary, it is marked sensitive itself, and only a person can clear the mark. This also covers a table that is renamed away while a new one takes its place.
 - **Administrators need `READ` too.** They can browse and manage everything, but reading data takes an explicit grant.
 - **Profiles need `READ`.** Minimums, maximums and frequent values are real data.
 - **Search results are filtered.** Callers do not see assets they cannot browse, including in result counts and lineage graphs.
@@ -342,6 +344,7 @@ Rules for plug-ins:
 - They never make permission decisions, and they receive only the credentials for their own connection.
 - They must reject what they cannot do. Silently ignoring a filter would return wrong data.
 - They translate source errors into the shared error codes and keep the original message for diagnosis.
+- For sensitive assets, they compare the native ID with what they actually read, if the source allows it, and fail with `STALE_METADATA` on a mismatch.
 - They honour the limits, timeouts and cancellation they are given.
 - They must pass a shared conformance test suite, which checks that declared capabilities match actual behaviour.
 
@@ -380,6 +383,7 @@ sequenceDiagram
     X-->>C: result
 ```
 
+- **Permission and asset version are read together.** A scan that finishes in between cannot swap in a version that nobody checked. A request that has already been allowed is completed, even if access is revoked while it runs.
 - **Denied requests are also audited.**
 - **Audit comes before access.** If the start record cannot be written, the read does not run. A start without an outcome shows that something failed midway.
 - **Results are paged.** Each page carries a cursor if more data is available. A cursor is tied to the caller, the request and the asset version, and permission is checked again for every page.
@@ -454,6 +458,8 @@ Example read request and response:
   "truncated": false
 }
 ```
+
+A request can also name the generation and schema version it expects, and fails with `STALE_METADATA` if the asset has moved on. [consumer-guide.md](consumer-guide.md) explains how a product can store references to assets and keep them valid.
 
 The interface is versioned. Within a major version, changes can only add optional elements, and consumers must ignore fields they do not recognize.
 

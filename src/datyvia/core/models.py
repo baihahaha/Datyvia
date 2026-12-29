@@ -55,6 +55,10 @@ class ResolvedAsset(AssetDescriptor):
     status: str
     generation: int
     schema_version: int
+    # Set for sensitive assets. The plug-in must then compare `native_id` with
+    # what it actually read, if the source allows it, and raise StaleMetadata on
+    # a mismatch. Otherwise a replacement stays readable until the next scan.
+    verify_identity: bool = False
 
 
 class DiscoveryPage(BaseModel):
@@ -116,11 +120,21 @@ class Condition(Strict):
 
 
 class Sort(Strict):
+    """Empty values come last in both directions."""
+
     field: str
     direction: Literal["asc", "desc"] = "asc"
 
 
-class _Filtered(Strict):
+class _Versioned(Strict):
+    """What the caller's saved reference was made for. A different current
+    version fails the request instead of returning data with another meaning."""
+
+    expected_generation: int | None = Field(None, ge=1)
+    expected_schema_version: int | None = Field(None, ge=1)
+
+
+class _Filtered(_Versioned):
     fields: list[str] | None = None
     # One condition, or a list of conditions that must all hold.
     filter: Condition | list[Condition] | None = None
@@ -144,17 +158,17 @@ class SearchRequest(_Filtered):
     limit: int = Field(10, ge=1, le=MAX_PAGE)
 
 
-class RetrieveRequest(Strict):
+class RetrieveRequest(_Versioned):
     key: dict[str, Any]
     fields: list[str] | None = None
 
 
-class SampleRequest(Strict):
+class SampleRequest(_Versioned):
     fields: list[str] | None = None
     limit: int = Field(20, ge=1, le=200)
 
 
-class ProfileRequest(Strict):
+class ProfileRequest(_Versioned):
     fields: list[str] | None = None
 
 
@@ -171,6 +185,11 @@ class ResultField(BaseModel):
     type: str
 
 
+class AssetVersion(BaseModel):
+    generation: int
+    schema_version: int
+
+
 class ResultPage(BaseModel):
     fields: list[ResultField]
     rows: list[list[Any]]
@@ -179,6 +198,8 @@ class ResultPage(BaseModel):
     truncated: bool = False
     # Facts about how the result was made, such as the sampling method.
     notes: dict[str, Any] = Field(default_factory=dict)
+    # Which version of the asset this came from. Set by the core, and empty for native queries.
+    asset_version: AssetVersion | None = None
 
 
 class Limits(BaseModel):

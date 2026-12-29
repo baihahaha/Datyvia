@@ -14,7 +14,7 @@ from typing import Any, Callable
 from ..catalog.service import Catalog, SourceRef
 from ..core.errors import (DatyviaError, InvalidRequest, NotFound, PermissionDenied, SourceError,
                            StaleMetadata, UnsupportedCapability)
-from ..core.models import (AssetDescriptor, Capabilities, Condition, Limits, LineagePair, NativeQueryRequest,
+from ..core.models import (AssetDescriptor, AssetVersion, Capabilities, Condition, Limits, LineagePair, NativeQueryRequest,
                            ProfileRequest, ReadRequest, ResolvedAsset, ResultPage, RetrieveRequest, SampleRequest,
                            SearchRequest, narrow)
 from ..core.metadata import validate_scan
@@ -162,14 +162,25 @@ class Connector:
 
     def _run(self, caller: Caller, operation: str, asset_id: str, req: Any,
              work: Callable[[Session, ResolvedAsset], ResultPage]) -> ResultPage:
+        detail = _describe(req)
+
         def prepare():
             source, asset = self._catalog.resolve_and_authorize(caller, "READ", asset_id)
+            version = {"generation": asset.generation, "schema_version": asset.schema_version}
+            detail.update(version)
             if asset.status != "active":
                 raise StaleMetadata(f"'{asset.name}' was not found in the source by the last scan."
-                                    " Its data cannot be used until a scan finds it again.")
+                                    " Its data cannot be used until a scan finds it again.",
+                                    details={"reason": "missing", **version})
+            _require_version(req, asset, version)
             _validate(operation, req, asset, self._capabilities(source, asset))
-            return source, "/".join([source.name, *asset.path]), lambda s: work(s, asset)
-        return self._audited(caller, operation, asset_id, _describe(req), prepare)
+
+            def versioned(session: Session) -> ResultPage:
+                page = work(session, asset)
+                page.asset_version = AssetVersion(**version)
+                return page
+            return source, "/".join([source.name, *asset.path]), versioned
+        return self._audited(caller, operation, asset_id, detail, prepare)
 
     def _audited(self, caller: Caller, operation: str, target_id: str, detail: dict[str, Any],
                  prepare: Callable[[], tuple[SourceRef, str, Callable[[Session], ResultPage]]]) -> ResultPage:
@@ -230,6 +241,14 @@ def _describe(req: Any) -> dict[str, Any]:
         if hasattr(req, name):
             detail[name] = getattr(req, name)
     return detail
+
+
+def _require_version(req: Any, asset: ResolvedAsset, version: dict[str, int]) -> None:
+    for name, current in version.items():
+        expected = getattr(req, f"expected_{name}")
+        if expected is not None and expected != current:
+            raise StaleMetadata(f"'{asset.name}' has changed: {name.replace('_', ' ')} {expected} was expected,"
+                                f" but it is now {current}.", details={"reason": "version_changed", **version})
 
 
 def _validate(operation: str, req: Any, asset: AssetDescriptor, caps: Capabilities) -> None:

@@ -24,7 +24,7 @@ def table(*path, native_id=None, fields=("id", "name"), rows=()):
 
 
 class MemoryPlugin(Plugin):
-    manifest = Manifest(name="memory", version="1", contract_version=2, description="test", secrets={"password": "any"}, capabilities=CAPS)
+    manifest = Manifest(name="memory", version="1", contract_version=3, description="test", secrets={"password": "any"}, capabilities=CAPS)
 
     def __init__(self):
         self.assets, self.lineage, self.fail_after, self.calls, self.error = [], [], None, 0, None

@@ -17,7 +17,7 @@ from psycopg_pool import ConnectionPool, PoolTimeout
 from ..core.errors import (DatyviaError, InvalidRequest, SourceDenied, SourceError, SourceTimeout, SourceUnavailable,
                            StaleMetadata, UnsupportedCapability)
 from ..core.models import (AssetDescriptor, Capabilities, Condition, DiscoveryPage, Limits, LineagePair,
-                           NativeQueryRequest, OperationCapability, ProfileRequest, ReadRequest, ResultField,
+                           NativeQueryRequest, OperationCapability, ProfileRequest, ReadRequest, ResolvedAsset, ResultField,
                            ResultPage, RetrieveRequest, SampleRequest, Sort)
 from ..core.plugin import Manifest, Plugin, Session
 from ..core.values import encode
@@ -86,7 +86,7 @@ def _normalize(base: str) -> str:
 
 class PostgresPlugin(Plugin):
     manifest = Manifest(
-        name="postgres", version="0.1.0", contract_version=2, description="Postgres databases, including Neon",
+        name="postgres", version="0.1.0", contract_version=3, description="Postgres databases, including Neon",
         secrets={"dsn": "Connection string, starting with postgresql://"},
         native_properties={"comment": "Comment set in Postgres", "relkind": "Postgres relation kind",
                            "readable": "Whether the source account can read it"},
@@ -141,7 +141,8 @@ class PostgresSession(Session):
             raise SourceTimeout(f"Postgres did not finish within {limits.timeout_seconds:g} seconds") from e
         except (pg.UndefinedTable, pg.UndefinedColumn) as e:
             text = e.diag.message_primary or "object not found"
-            raise (InvalidRequest(text) if native else StaleMetadata(f"{text}. Rescan the source.")) from e
+            raise (InvalidRequest(text) if native else StaleMetadata(
+                f"{text}. Rescan the source.", details={"reason": "source_changed"})) from e
         except pg.InsufficientPrivilege as e:
             raise SourceDenied(f"the source account is not allowed: {e.diag.message_primary}") from e
         except (psycopg.DataError, psycopg.ProgrammingError, psycopg.NotSupportedError,
@@ -205,12 +206,13 @@ class PostgresSession(Session):
         columns = _columns(asset, req.fields)
         where, params = _where(req.conditions())
         key = asset.primary_key()
-        order = _order([*req.sort, *(Sort(field=k) for k in key if k not in {s.field for s in req.sort})])
+        order = _order([*req.sort, *(Sort(field=k) for k in key if k not in {s.field for s in req.sort})],
+                       {f["name"] for f in asset.schema_fields() or [] if f.get("nullable") is False})
         offset = int(req.cursor or 0)
         query = sql.SQL("SELECT {} FROM {}{}{} LIMIT {} OFFSET {}").format(
             _list(columns), _table(asset), where, order, req.limit + 1, offset)
         with self._transaction(limits) as conn:
-            rows = conn.execute(query, params).fetchall()
+            rows = _fetch(conn, asset, query, params)
         more = len(rows) > req.limit
         page = _page(columns, rows[:req.limit])
         if more and key:
@@ -222,8 +224,8 @@ class PostgresSession(Session):
         columns = _columns(asset, req.fields)
         where, params = _where([Condition(field=k, op="eq", value=v) for k, v in req.key.items()])
         with self._transaction(limits) as conn:
-            rows = conn.execute(sql.SQL("SELECT {} FROM {}{}").format(
-                _list(columns), _table(asset), where), params).fetchall()
+            rows = _fetch(conn, asset, sql.SQL("SELECT {} FROM {}{}").format(
+                _list(columns), _table(asset), where), params)
         return _page(columns, rows)
 
     def sample(self, asset: AssetDescriptor, req: SampleRequest, limits: Limits) -> ResultPage:
@@ -231,7 +233,7 @@ class PostgresSession(Session):
         query = sql.SQL("SELECT * FROM (SELECT {} FROM {} LIMIT {}) t ORDER BY random() LIMIT {}").format(
             _list(columns), _table(asset), SAMPLE_WINDOW, req.limit)
         with self._transaction(limits) as conn:
-            page = _page(columns, conn.execute(query, ()).fetchall())
+            page = _page(columns, _fetch(conn, asset, query, []))
         page.notes = {"method": f"random rows from the first {SAMPLE_WINDOW}"}
         return page
 
@@ -250,7 +252,7 @@ class PostgresSession(Session):
         query = sql.SQL("SELECT {} FROM (SELECT {} FROM {} LIMIT {}) t").format(
             sql.SQL(", ").join(parts), inner, _table(asset), PROFILE_WINDOW)
         with self._transaction(limits) as conn:
-            total, *stats = conn.execute(query, ()).fetchone()
+            total, *stats = _fetch(conn, asset, query, [])[0]
         rows = [[c["name"], total - stats[i * 4], *stats[i * 4 + 1:i * 4 + 4]] for i, c in enumerate(columns)]
         fields = [ResultField(name=n, type=t) for n, t in (
             ("field", "string"), ("nulls", "int32"), ("distinct", "int32"), ("min", "string"), ("max", "string"))]
@@ -273,6 +275,22 @@ class PostgresSession(Session):
         page = _page(columns, rows[:req.limit])
         page.truncated = len(rows) > req.limit
         return page
+
+
+def _fetch(conn: psycopg.Connection, asset: AssetDescriptor, query: sql.Composable, params: list[str]) -> list[tuple]:
+    """Run a query, then make sure a sensitive asset is still the one cataloged.
+
+    The check comes second on purpose. Our query holds a lock on the table until
+    the transaction ends, so its name cannot move to another table any more.
+    """
+    rows = conn.execute(query, params).fetchall()
+    if isinstance(asset, ResolvedAsset) and asset.verify_identity:
+        name = sql.Identifier(*asset.path).as_string()
+        oid = conn.execute("SELECT to_regclass(%s)::oid::text", (name,)).fetchone()[0]
+        if asset.native_id != f"relation:{oid}":
+            raise StaleMetadata(f"'{asset.name}' was replaced in the source since the last scan. Rescan the source.",
+                                details={"reason": "source_changed"})
+    return rows
 
 
 def _declare(conn: psycopg.Connection, text: str) -> None:
@@ -326,11 +344,13 @@ def _where(conditions: list[Condition]) -> tuple[sql.Composable, list[str]]:
     return (sql.SQL(" WHERE ") + sql.SQL(" AND ").join(parts) if parts else sql.SQL("")), params
 
 
-def _order(sort: list[Sort]) -> sql.Composable:
+def _order(sort: list[Sort], never_empty: set[str]) -> sql.Composable:
+    """Empty values come last either way. Postgres would put them first when descending."""
     if not sort:
         return sql.SQL("")
     return sql.SQL(" ORDER BY ") + sql.SQL(", ").join(
-        sql.SQL("{} DESC" if s.direction == "desc" else "{} ASC").format(_name(s.field)) for s in sort)
+        sql.SQL("{} ASC" if s.direction == "asc" else "{} DESC" if s.field in never_empty
+                else "{} DESC NULLS LAST").format(_name(s.field)) for s in sort)
 
 
 def _page(columns: list[dict[str, Any]], rows: list[tuple]) -> ResultPage:

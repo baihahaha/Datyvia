@@ -8,6 +8,7 @@ Datyvia helps applications, AI agents and ontology platforms find enterprise dat
 This is a first, read-only prototype with plug-ins for Postgres (including Neon) and Astra DB. It is meant for local use, not production.
 
 - [Architecture](docs/architecture.md)
+- [Using Datyvia from another product](docs/consumer-guide.md)
 - [Decisions and open questions](docs/decisions.md)
 
 ## Start

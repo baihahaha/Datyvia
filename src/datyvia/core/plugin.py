@@ -31,7 +31,9 @@ from .models import (
 )
 
 # 2: native properties must be declared, and standard facets are validated.
-CONTRACT_VERSION = 2
+# 3: facet values must have the exact type, a plug-in's own facets are refused,
+#    and `verify_identity` asks a plug-in to notice a replaced asset.
+CONTRACT_VERSION = 3
 
 
 class Manifest(BaseModel):

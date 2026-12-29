@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -114,14 +114,19 @@ class Database:
         with self._lock:
             return self._conn.execute(sql, args).rowcount
 
+    def snapshot(self) -> AbstractContextManager[None]:
+        """Several reads that must agree with each other. Keep it short, never
+        contact a source inside it, and do not write."""
+        return self.transaction("BEGIN")
+
     @contextmanager
-    def transaction(self) -> Iterator[None]:
+    def transaction(self, begin: str = "BEGIN IMMEDIATE") -> Iterator[None]:
         with self._lock:
             if self._depth:  # already inside one
                 yield
                 return
             self._depth = 1
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(begin)
             try:
                 yield
                 self._conn.execute("COMMIT")

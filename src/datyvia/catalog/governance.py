@@ -55,7 +55,8 @@ class Governance:
         if privilege == "BROWSE":
             return bool(held)  # every privilege implies BROWSE
         if privilege == "READ" and self.is_sensitive(target_id):
-            return (target_id, "READ") in held and not self.pending_review(target_id)
+            return (target_id, "READ") in held and not self.own_review(target_id)\
+                and not self.upstream_reviews(target_id)
         return any(priv == privilege for _, priv in held)
 
     def require(self, caller: Caller, privilege: str, target_id: str) -> None:
@@ -63,8 +64,11 @@ class Governance:
             raise NotFound(f"{target_id} was not found")
         if not self.allows(caller, privilege, target_id):
             hint = ""
-            if privilege == "READ" and self.pending_review(target_id):
+            if privilege == "READ" and self.own_review(target_id):
                 hint = " This sensitive asset changed, so reading is paused until someone with MANAGE approves it."
+            elif privilege == "READ" and self.upstream_reviews(target_id):
+                hint = (" It draws on a sensitive asset that changed, so reading is paused until someone with"
+                        " MANAGE approves that asset.")
             elif privilege == "READ" and self.is_sensitive(target_id):
                 hint = " This asset is sensitive, so it needs a READ grant on the asset itself."
             raise PermissionDenied(f"{privilege} on {target_id} is required.{hint}")
@@ -88,11 +92,29 @@ class Governance:
             parent = self._db.one("SELECT parent_id FROM assets WHERE id=?", current)
             if parent and parent["parent_id"]:
                 todo.append(parent["parent_id"])
-            todo += [r["upstream"] for r in self._db.all(
-                "SELECT upstream FROM lineage WHERE downstream=? AND origin='extracted'", current)]
+            todo += self._drawn_from(current)
         return False
 
-    def pending_review(self, asset_id: str) -> list[str]:
+    def _drawn_from(self, asset_id: str) -> list[str]:
+        """Assets whose data a view shows, as read from its definition. Reported
+        lineage does not count, because it describes copies made in the past."""
+        return [r["upstream"] for r in self._db.all(
+            "SELECT upstream FROM lineage WHERE downstream=? AND origin='extracted'", asset_id)]
+
+    def upstream_reviews(self, asset_id: str) -> list[str]:
+        """Assets awaiting approval whose data this one shows. A view does not
+        change when its table does, yet it exposes the same new data."""
+        seen, todo, waiting = {asset_id}, self._drawn_from(asset_id), []
+        while todo:
+            current = todo.pop()
+            if current not in seen:
+                seen.add(current)
+                todo += self._drawn_from(current)
+                if self.own_review(current):
+                    waiting.append(current)
+        return waiting
+
+    def own_review(self, asset_id: str) -> list[str]:
         """Why reading a sensitive asset is paused. Empty when it is not."""
         row = self._db.one("SELECT review FROM assets WHERE id=?", asset_id)
         return json.loads(row["review"]) if row and row["review"] and self.is_sensitive(asset_id) else []

@@ -42,17 +42,23 @@ class Catalog:
     # --- the Connector's only entry points ---
 
     def resolve_and_authorize(self, caller: Caller, privilege: str, asset_id: str) -> tuple[SourceRef, ResolvedAsset]:
-        self.governance.require(caller, privilege, asset_id)
-        row = self._db.one("SELECT * FROM assets WHERE id=?", asset_id)
-        return self.source_ref(row["source_id"]), ResolvedAsset(
+        """Permission and asset come from one snapshot, so a scan that commits
+        in between cannot swap in a version nobody checked."""
+        with self._db.snapshot():
+            self.governance.require(caller, privilege, asset_id)
+            row = self._db.one("SELECT * FROM assets WHERE id=?", asset_id)
+            source = self.source_ref(row["source_id"])
+            sensitive = self.governance.is_sensitive(asset_id)
+        return source, ResolvedAsset(
             asset_id=asset_id, status=row["status"], generation=row["generation"],
-            schema_version=row["schema_version"],
+            schema_version=row["schema_version"], verify_identity=sensitive,
             kind=row["kind"], path=json.loads(row["path"]), native_id=row["native_id"],
             facets=json.loads(row["facets"]), native_properties=json.loads(row["native_properties"]))
 
     def authorize_source(self, caller: Caller, privilege: str, source_id: str) -> SourceRef:
-        self.governance.require(caller, privilege, source_id)
-        return self.source_ref(source_id)
+        with self._db.snapshot():
+            self.governance.require(caller, privilege, source_id)
+            return self.source_ref(source_id)
 
     # --- sources ---
 
@@ -129,6 +135,10 @@ class Catalog:
         }
 
     def get_asset(self, caller: Caller, asset_id: str) -> dict[str, Any]:
+        with self._db.snapshot():
+            return self._asset(caller, asset_id)
+
+    def _asset(self, caller: Caller, asset_id: str) -> dict[str, Any]:
         self.governance.require(caller, "BROWSE", asset_id)
         row = self._db.one("SELECT a.*, s.name AS source FROM assets a JOIN sources s ON s.id=a.source_id"
                            " WHERE a.id=?", asset_id)
@@ -137,8 +147,11 @@ class Catalog:
         result = {**self._public(row), "native_id": row["native_id"], "facets": json.loads(row["facets"]),
                   "native_properties": json.loads(row["native_properties"]),
                   "treated_as_sensitive": self.governance.is_sensitive(asset_id),
-                  "review_required": self.governance.pending_review(asset_id),
-                  "can_read": self.governance.allows(caller, "READ", asset_id),
+                  "review_required": self.governance.own_review(asset_id),
+                  # Only the ones this caller may know about. `can_read` covers the rest.
+                  "paused_by": [i for i in self.governance.upstream_reviews(asset_id)
+                                if self.governance.allows(caller, "BROWSE", i)],
+                  "can_read": row["status"] == "active" and self.governance.allows(caller, "READ", asset_id),
                   "can_manage": self.governance.allows(caller, "MANAGE", asset_id)}
         # A profile holds real values, so it needs READ like the data itself.
         if result["can_read"]:
@@ -204,7 +217,9 @@ class Catalog:
         return {"changes": visible, "position": rows[-1]["seq"] if rows else after}
 
     def save_profile(self, asset: ResolvedAsset, result: dict[str, Any]) -> None:
-        """Kept with the version it describes, so it disappears once that changes."""
+        """Kept with the version it describes, so it disappears once that changes.
+        A slow run for an older version is dropped instead of replacing a newer one."""
         self._db.run("INSERT OR REPLACE INTO profiles (asset_id,result,profiled_at,generation,schema_version)"
-                     " VALUES (?,?,?,?,?)", asset.asset_id, json.dumps(result), now(),
-                     asset.generation, asset.schema_version)
+                     " SELECT id,?,?,generation,schema_version FROM assets"
+                     " WHERE id=? AND generation=? AND schema_version=?", json.dumps(result), now(),
+                     asset.asset_id, asset.generation, asset.schema_version)

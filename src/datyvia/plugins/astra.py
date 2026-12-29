@@ -28,7 +28,7 @@ MAX_SEARCH = 1000
 
 class AstraPlugin(Plugin):
     manifest = Manifest(
-        name="astra", version="0.1.0", contract_version=2, description="Astra DB collections and tables",
+        name="astra", version="0.1.0", contract_version=3, description="Astra DB collections and tables",
         secrets={"endpoint": "Data API endpoint, starting with https://", "token": "Application token"},
         native_properties={"lexical": "Whether keyword search is enabled", "partition_key": "Partition key columns"},
         capabilities={
@@ -85,7 +85,7 @@ class AstraSession(Session):
             if "UNAUTHORIZED" in code or "AUTHENTICATION" in code or response.status_code in (401, 403):
                 raise SourceDenied("the Astra DB token configured for this source may not do this")
             if code in ("UNKNOWN_COLLECTION_OR_TABLE", "UNKNOWN_TABLE_COLUMNS", "KEYSPACE_DOES_NOT_EXIST"):
-                raise StaleMetadata(f"{text}. Rescan the source.")
+                raise StaleMetadata(f"{text}. Rescan the source.", details={"reason": "source_changed"})
             if errors[0].get("family") == "SERVER":
                 raise SourceError(text)
             raise InvalidRequest(text)

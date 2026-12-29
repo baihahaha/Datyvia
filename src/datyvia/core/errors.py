@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 
 class DatyviaError(Exception):
     code = "SOURCE_ERROR"
     http_status = 502
 
-    def __init__(self, message: str, *, retry_after: int | None = None):
+    def __init__(self, message: str, *, retry_after: int | None = None, details: dict[str, Any] | None = None):
         super().__init__(message)
         self.message = message
         self.retry_after = retry_after
+        self.details = details  # for programs, which should not have to parse the message
 
 
 class InvalidRequest(DatyviaError):

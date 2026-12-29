@@ -21,10 +21,9 @@ def schema(*fields, **kw):
 def test_valid_facets_get_a_version():
     a = AssetDescriptor(kind="table", path=["a"], facets={
         "schema": schema(FIELD), "constraints": {"primary_key": ["id"]}, "statistics": {"estimated_rows": 0},
-        "vector": {"dimension": 3, "metric": "cosine"}, "acme.graph": {"anything": [1]}})
+        "vector": {"dimension": 3, "metric": "cosine"}})
     assert validate_scan([a], {}) is None
     assert a.facets["schema"] == {"version": 1, **schema(FIELD)}
-    assert "version" not in a.facets["acme.graph"]
 
 
 @pytest.mark.parametrize("facets,where", [

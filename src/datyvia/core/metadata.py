@@ -83,7 +83,8 @@ class StatisticsFacet(Facet):
     estimated_rows: int = Field(ge=0)
 
 
-# `profile` is not here on purpose: it holds real values and needs READ.
+# `profile` is not here on purpose: it holds real values and needs READ. Custom
+# facets are refused too, because nothing could check what they expose.
 FACETS: dict[str, type[Facet]] = {
     "schema": SchemaFacet, "constraints": ConstraintsFacet, "vector": VectorFacet, "statistics": StatisticsFacet}
 
@@ -114,17 +115,15 @@ def _problem(asset: AssetDescriptor, declared: dict[str, str]) -> str | None:
     for name, value in asset.facets.items():
         model = FACETS.get(name)
         if model is None:
-            if "." not in name:
-                return f"unknown facet '{name}'. A plug-in's own facet needs a prefix, such as acme.{name}"
-            continue
+            return f"unknown facet '{name}'. Use one of: {', '.join(FACETS)}"
         try:
-            facet = model.model_validate(value)
+            facet = model.model_validate(value, strict=True)  # "12" is not a number
         except ValidationError as e:
             # Location and rule only. The offending value could be data.
             first = e.errors(include_input=False, include_url=False, include_context=False)[0]
             where = ".".join(str(p) for p in ("facets", name, *first["loc"]))
             return f"{where}: {first['msg']}"
-        asset.facets[name] = {"version": facet.version, **value}
+        asset.facets[name] = {"version": facet.version, **facet.model_dump(exclude_unset=True)}
     return _key_problem(asset)
 
 
