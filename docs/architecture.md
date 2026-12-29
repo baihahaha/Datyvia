@@ -35,8 +35,8 @@ Section 11 lists the main architectural decisions with their alternatives. Techn
 | Discovery | Scheduled and on-demand scans, search, schema history, change feed | Event-driven updates from sources |
 | Governance | Owners, tags, sensitivity marks, asset-level permissions, access audit | Row and column permissions, dynamic masking |
 | Lineage | Asset-level, extracted from sources or reported by external systems | Column-level, automatic SQL parsing |
-| Data access | Read, search, retrieve, sample, profile, native query | Mutation, subscription, cross-source queries |
-| Sources | Neon Postgres, Astra DB | MinIO/S3, Iceberg, watsonx.data, others |
+| Data access | Read, search, retrieve, sample, profile, native query. List and download files | Mutation, subscription, cross-source queries |
+| Sources | Neon Postgres, Astra DB, S3-compatible object stores | Iceberg, watsonx.data, others |
 
 ### What Datyvia does not do
 
@@ -190,7 +190,7 @@ Every asset has the same small envelope plus optional **facets**. This avoids fo
 
 **Kinds.** The initial set is `container`, `table`, `view`, `collection`, `object_store`, `object_group`, `object`, `topic` and `api_resource`. A plug-in can add a namespaced kind, such as `acme.graph`. Consumers that do not recognize a kind can still use the envelope and facets.
 
-**Facets.** The standard facets are `schema`, `constraints`, `vector`, `statistics` and `profile`. Each has a fixed format and its own `version`. Within a version, only optional members may be added. A `storage` facet will be defined with the first object store, when there is a real source to test it against.
+**Facets.** The standard facets are `schema`, `constraints`, `vector`, `statistics`, `storage` and `profile`. Each has a fixed format and its own `version`. Within a version, only optional members may be added.
 
 Plug-ins cannot add facets of their own yet. The core could not check what such a facet exposes, and everyone who may browse the asset would see it. If a real source needs one, it will come with a registered format.
 
@@ -202,7 +202,14 @@ Plug-ins cannot add facets of their own yet. The core could not check what such 
 
 **Schema origin.** A Postgres schema is `declared`. A document collection may have no declared schema, so any structure derived from a sample is marked `inferred`, along with the sample size.
 
-**Large object stores.** A bucket may hold billions of objects. Datyvia catalogs buckets and configured prefixes (`object_group`), and lists individual objects live on request.
+**Large object stores.** A bucket may hold billions of objects. Datyvia catalogs only the buckets and prefixes (`object_group`) named in the source settings, and lists individual objects live on request. Discovery sends one request per scope, however many objects there are.
+
+**Who governs an object.** Prefixes overlap, so each object belongs to exactly one asset: the most specific cataloged prefix that contains it.
+
+- An object cannot be listed or opened through any other asset, even by a caller who may read both. The answer is the same as for an object that does not exist.
+- Some stores treat `/hr//x` or `hr\x` as `hr/x`. The core therefore checks each key as given and in its plain form, and both must belong to the asset.
+- If a prefix is removed from the settings, its objects return to the asset around it, unless the prefix is marked sensitive. Then they stay closed until a person clears the mark.
+- Object keys can reveal private information, so listing needs `READ`.
 
 ### 3.3 Capability model
 
@@ -337,7 +344,7 @@ Every plug-in must implement:
 | `capabilities` | Report the capabilities of an asset, without contacting the source |
 | `discover` | Return assets in pages, and say whether the scan completed |
 
-It may also implement `read`, `search`, `retrieve`, `sample`, `profile`, `native_query` and `extract_lineage`. `mutate` and `subscribe` are reserved names.
+It may also implement `read`, `search`, `retrieve`, `sample`, `profile`, `native_query` and `extract_lineage`, and for object stores `list_items`, `stat_item` and `open_item`. `mutate` and `subscribe` are reserved names.
 
 Rules for plug-ins:
 
@@ -358,10 +365,15 @@ Rules for plug-ins:
 | `sample` | Return a small number of records, with the sampling method stated |
 | `profile` | Compute statistics, reporting whether they are exact or estimated |
 | `native_query` | Run a query in the source's own language |
+| `list` | List the objects of a bucket or prefix, in pages |
+| `stat` | Return the size, time, type and version of one object |
+| `download` | Stream the content of one object |
 
 `read` is deliberately small. It has no joins or aggregation, so it can mean the same thing on every source. More complex work uses `native_query`, and the caller then accepts a dependency on that source's language.
 
 **Vector search takes a vector from the caller.** Some sources can create the embedding themselves. A plug-in can declare this by adding `text` to `query_input`, but the core never depends on it.
+
+**Downloads pass through Datyvia.** Handing out a temporary link to the store would be faster, but Datyvia could then neither record the transfer nor end it. Content is streamed in small pieces and never held in memory as a whole. The size limit counts real bytes, because a stated size can be missing or wrong. Every download ends with one audit record: complete, failed, timed out or cancelled. If a download fails midway, the connection is closed before the promised length, so the caller can tell.
 
 ### 5.4 Execution flow
 
@@ -426,11 +438,11 @@ The operations below are independent of any protocol. REST, a Python SDK, a CLI 
 
 | Group | Operations |
 |---|---|
-| Sources | Register, update, remove, check, scan |
+| Sources | Register, change settings, remove, check, scan |
 | Discovery | Search assets, get asset with its generation and schema version, list children, get schema history |
 | References | Resolve a locator to an asset ID, and the reverse |
 | Capabilities | Get the capabilities of an asset |
-| Data | Read, search, retrieve, sample, profile, native query |
+| Data | Read, search, retrieve, sample, profile, native query. List, inspect and download objects |
 | Governance | Manage descriptions, owners, tags, sensitivity and grants. Approve changed sensitive assets. Query audit records |
 | Lineage | Get upstream and downstream assets, report lineage |
 | Changes | Read the change feed from a position |
@@ -550,7 +562,7 @@ Version 1 is complete after milestone 5. Governance comes before data access so 
 
 After version 1, the order is:
 
-1. **MinIO/S3**, to test files and very large asset counts.
+1. **S3-compatible object stores**, to test files and very large asset counts. Built, and tested against SeaweedFS.
 2. **Iceberg with an open query engine**, such as Trino.
 3. **watsonx.data**, over the same kind of Iceberg data.
 

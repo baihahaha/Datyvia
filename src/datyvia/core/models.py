@@ -6,6 +6,8 @@ any particular source.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -59,6 +61,27 @@ class ResolvedAsset(AssetDescriptor):
     # what it actually read, if the source allows it, and raise StaleMetadata on
     # a mismatch. Otherwise a replacement stays readable until the next scan.
     verify_identity: bool = False
+    # Key prefixes inside this asset that other assets govern. Their items must
+    # not be listed or opened through this one.
+    reserved: list[str] = Field(default_factory=list)
+
+    def owns(self, key: str) -> bool:
+        """Whether this asset governs an item. Some stores treat `/a//b` and `a\\b`
+        as `a/b`, so the key must belong here in its plain form too."""
+        prefix = self.facets.get("storage", {}).get("prefix", "")
+        return all(k.startswith(prefix) and not k.startswith(tuple(self.reserved)) for k in (key, plain_key(key)))
+
+
+def plain_key(key: str) -> str:
+    """The key a store would see if it handled keys like file paths."""
+    parts: list[str] = []
+    *folders, last = key.replace("\\", "/").split("/")
+    for part in [*folders, last]:
+        if part == "..":
+            parts = parts[:-1]
+        elif part not in ("", "."):
+            parts.append(part)
+    return "/".join(parts) + ("/" if parts and last in ("", ".", "..") else "")
 
 
 class DiscoveryPage(BaseModel):
@@ -84,6 +107,8 @@ class OperationCapability(BaseModel):
     query_input: list[str] = Field(default_factory=list)
     vector_dimension: int | None = None
     metric: str | None = None
+    # download only; set by the core
+    max_bytes: int | None = None
 
 
 Capabilities = dict[str, OperationCapability]
@@ -172,6 +197,20 @@ class ProfileRequest(_Versioned):
     fields: list[str] | None = None
 
 
+class ListItemsRequest(_Versioned):
+    # Only keys that start with this. It is a whole key prefix, not relative to the asset.
+    prefix: str = Field("", max_length=1024)
+    limit: int = Field(100, ge=1, le=MAX_PAGE)
+    cursor: str | None = None
+
+
+class ItemRequest(_Versioned):
+    # Used exactly as given. Nothing decodes or cleans it up.
+    key: str = Field(min_length=1, max_length=1024)
+    # From an earlier listing. The request fails if the item has changed since.
+    version: str | None = Field(None, max_length=1024)
+
+
 class NativeQueryRequest(Strict):
     query: str = Field(min_length=1)
     limit: int = Field(100, ge=1, le=MAX_PAGE)
@@ -202,5 +241,37 @@ class ResultPage(BaseModel):
     asset_version: AssetVersion | None = None
 
 
+class Item(BaseModel):
+    """A live object in a store, such as a file. Items are never cataloged."""
+
+    key: str
+    size: int | None = None
+    modified_at: str | None = None
+    version: str | None = None  # opaque; only good for noticing a change
+    content_type: str | None = None  # as claimed by whoever stored it
+
+
+class ItemPage(BaseModel):
+    items: list[Item]
+    next_cursor: str | None = None
+    asset_version: AssetVersion | None = None
+
+
+class ItemResult(BaseModel):
+    item: Item
+    asset_version: AssetVersion | None = None
+
+
+@dataclass
+class Content:
+    """An open item. `chunks` must read as it goes, and `close` must be safe to call twice."""
+
+    item: Item
+    chunks: Iterator[bytes]
+    close: Callable[[], None]
+
+
 class Limits(BaseModel):
     timeout_seconds: float = 30
+    max_download_bytes: int = 25 * 1024 * 1024
+    download_seconds: float = 300

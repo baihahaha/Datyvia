@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from pydantic import Field, ValidationError, model_validator
 
-from .models import AssetDescriptor, Strict
+from .models import AssetDescriptor, Strict, plain_key
 
 FieldType = Literal[
     "int32", "int64", "decimal", "float64", "string", "boolean", "date", "time", "timestamp", "timestamptz",
@@ -83,10 +83,25 @@ class StatisticsFacet(Facet):
     estimated_rows: int = Field(ge=0)
 
 
+class StorageFacet(Facet):
+    """Where an object store asset keeps its items: every key that starts with `prefix`."""
+
+    container: str = Field(min_length=1)
+    prefix: str = ""
+
+    @model_validator(mode="after")
+    def clear_boundary(self) -> "StorageFacet":
+        # Without the slash, `hr` would also cover `hr2/`.
+        if self.prefix and (not self.prefix.endswith("/") or plain_key(self.prefix) != self.prefix):
+            raise ValueError("a prefix must end with / and have no empty, . or .. parts")
+        return self
+
+
 # `profile` is not here on purpose: it holds real values and needs READ. Custom
 # facets are refused too, because nothing could check what they expose.
 FACETS: dict[str, type[Facet]] = {
-    "schema": SchemaFacet, "constraints": ConstraintsFacet, "vector": VectorFacet, "statistics": StatisticsFacet}
+    "schema": SchemaFacet, "constraints": ConstraintsFacet, "vector": VectorFacet, "statistics": StatisticsFacet,
+    "storage": StorageFacet}
 
 
 def validate_scan(assets: list[AssetDescriptor], native_properties: dict[str, str]) -> str | None:

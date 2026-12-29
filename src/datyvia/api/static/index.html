@@ -110,12 +110,19 @@ function data(a, ops) {
   if (a.status !== 'active' || a.review_required.length || a.paused_by.length) return el('p', { textContent: 'Data is not available right now. See the notice above.' });
   if (!Object.keys(ops).length) return el('p', { textContent: 'This asset holds no data that can be read.' });
   if (!a.can_read) return el('p', { textContent: 'You can see this asset but not read its data. Ask its owner for READ access.' });
+  if (ops.list) return files(a);
   const box = el('div'), row = el('form', { className: 'row', onsubmit: e => e.preventDefault() });
   if (ops.sample) row.append(button('Show sample', () => fill(box, async () => result(await api(`/assets/${a.asset_id}/sample`, 'POST', { limit: 20 }))), 'primary'));
   if (ops.profile) row.append(button('Profile', () => fill(box, async () => result(await api(`/assets/${a.asset_id}/profile`, 'POST', {})))));
   const textModes = ops.search ? [...(ops.search.modes.includes('vector') && ops.search.query_input.includes('text') ? ['vector'] : []), ...(ops.search.modes.includes('keyword') ? ['keyword'] : [])] : [];
   if (textModes.length) { const t = el('input', { placeholder: 'Search text', ariaLabel: 'Search text' }), m = el('select', { ariaLabel: 'Search mode' }, ...textModes.map(x => el('option', { textContent: x }))); row.append(t, m, button('Search', () => fill(box, async () => result(await api(`/assets/${a.asset_id}/search`, 'POST', { mode: m.value, text: t.value, limit: 10 }))))); }
   return [row, box];
+}
+function files(a) {
+  const box = el('div'), out = el('div'), start = a.facets.storage.prefix, prefix = el('input', { value: start, ariaLabel: 'Names starting with' });
+  const save = async i => { out.replaceChildren(); try { const r = await fetch(`/v1/assets/${a.asset_id}/items/download`, { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ key: i.key, version: i.version }) }); if (!r.ok) throw new Error((await r.json()).error.message); const url = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/octet-stream' })); el('a', { href: url, download: i.key.split('/').pop() || 'file' }).click(); setTimeout(() => URL.revokeObjectURL(url), 60000); } catch (e) { out.replaceChildren(fail(e)); } };
+  const show = cursor => fill(box, async () => { const r = await api(`/assets/${a.asset_id}/items/list`, 'POST', { prefix: prefix.value, limit: 50, cursor }); return [r.items.length ? table(['Name', 'Bytes', 'Changed', ''], r.items.map(i => [i.key, i.size, i.modified_at ? new Date(i.modified_at).toLocaleString() : '', button('Download', () => save(i))])) : el('p', { textContent: 'No files here.' }), r.next_cursor ? button('Next page', () => show(r.next_cursor)) : null].filter(Boolean); });
+  return [el('form', { className: 'row', onsubmit: e => { e.preventDefault(); show(null); } }, prefix, el('button', { className: 'primary', textContent: 'List files' })), el('p', { className: 'dim', textContent: 'Files that belong to a more specific cataloged prefix are listed there.' }), out, box];
 }
 async function lineage(a) {
   const out = [];

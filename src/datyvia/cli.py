@@ -23,6 +23,10 @@ def main() -> None:
     p.add_argument("name")
     p.add_argument("plugin")
     p.add_argument("--secret", action="append", default=[], metavar="KEY=env:NAME")
+    p.add_argument("--config", action="append", default=[], metavar="KEY=VALUE")
+    p = sub.add_parser("configure", help="change a source's settings and scan it; its assets keep their grants")
+    p.add_argument("name")
+    p.add_argument("--config", action="append", required=True, metavar="KEY=VALUE")
     p = sub.add_parser("scan", help="scan a source, or all of them")
     p.add_argument("name", nargs="?")
     p = sub.add_parser("serve", help="run the API and web interface")
@@ -46,6 +50,12 @@ def main() -> None:
         rt.close()
 
 
+def _pairs(items: list[str]) -> dict[str, str]:
+    if bad := [i for i in items if "=" not in i]:
+        sys.exit(f"expected KEY=VALUE, not '{bad[0]}'")
+    return dict(i.split("=", 1) for i in items)
+
+
 def _run(rt: Runtime, args: argparse.Namespace) -> None:
     if args.command == "init":
         _, token = rt.identity.create(args.name, "user", is_admin=True)
@@ -53,12 +63,21 @@ def _run(rt: Runtime, args: argparse.Namespace) -> None:
     elif args.command == "token":
         print(rt.identity.rotate(args.name))
     elif args.command == "add-source":
-        secrets = dict(s.split("=", 1) for s in args.secret if "=" in s)
-        rt.connector.validate_registration(args.plugin, {}, secrets)
-        source_id = rt.catalog.register_source(LOCAL_ADMIN, args.name, args.plugin, {}, secrets)
+        secrets, config = _pairs(args.secret), _pairs(args.config)
+        rt.connector.validate_registration(args.plugin, config, secrets)
+        source_id = rt.catalog.register_source(LOCAL_ADMIN, args.name, args.plugin, config, secrets)
         for warning in rt.connector.check(rt.catalog.source_ref(source_id)).get("warnings", []):
             print(f"warning: {warning}")
         print(f"{args.name} ({source_id}): {rt.catalog.scan(source_id, rt.connector)}")
+    elif args.command == "configure":
+        ids = [s["id"] for s in rt.catalog.list_sources(LOCAL_ADMIN) if s["name"] == args.name]
+        if not ids:
+            sys.exit("no matching source")
+        source = rt.catalog.source_ref(ids[0])
+        config = {**source.config, **_pairs(args.config)}
+        rt.connector.validate_config(source.plugin, config)
+        rt.catalog.configure_source(LOCAL_ADMIN, source.id, config)
+        print(f"{args.name}: {rt.catalog.scan(source.id, rt.connector)}")
     elif args.command == "scan":
         sources = [s for s in rt.catalog.list_sources(LOCAL_ADMIN) if args.name in (None, s["name"])]
         if not sources:

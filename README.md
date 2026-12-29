@@ -5,7 +5,7 @@ Datyvia helps applications, AI agents and ontology platforms find enterprise dat
 - **Data Catalog:** what data exists, what it looks like, who may use it, and where it came from.
 - **Data Connector:** reads data directly from each source through plug-ins.
 
-This is a first, read-only prototype with plug-ins for Postgres (including Neon) and Astra DB. It is meant for local use, not production.
+This is a first, read-only prototype with plug-ins for Postgres (including Neon), Astra DB and S3-compatible object stores. It is meant for local use, not production.
 
 - [Architecture](docs/architecture.md)
 - [Using Datyvia from another product](docs/consumer-guide.md)
@@ -35,6 +35,21 @@ Open http://127.0.0.1:8080 and sign in with the token. API documentation is at h
 If you lose the token, `uv run datyvia token admin` creates a new one.
 
 Administrators can see every asset but need a `READ` grant to see its data. Open an asset, choose **Manage**, and grant it.
+
+## Add an object store
+
+Name the buckets and folders to catalog. A folder ends with a slash. Datyvia never catalogs single files; it lists them when asked.
+
+```sh
+uv run datyvia add-source files s3 \
+  --config endpoint=https://s3.example.com --config scopes=docs,docs/hr/ \
+  --secret access_key_id=env:S3_ACCESS_KEY_ID --secret secret_access_key=env:S3_SECRET_ACCESS_KEY
+```
+
+- Leave out `endpoint` for AWS, and add `--config region=...` if needed. Use a key that can only list and read.
+- Here, files in `docs/hr/` belong to that folder only. They cannot be listed or opened through the bucket, so you can mark the folder sensitive.
+- To change the folders later, use `uv run datyvia configure files --config scopes=...`. Grants and marks are kept.
+- Downloads are limited to 25 MB. Set `DATYVIA_MAX_DOWNLOAD_MB` to allow up to 100.
 
 ## Use it from an agent
 
@@ -68,8 +83,10 @@ The core does not change. [tests/memory_plugin.py](tests/memory_plugin.py) is a 
 ## Test
 
 ```sh
-uv run pytest -n 4           # local; Postgres tests need the Postgres server binaries
+uv run pytest -n 4           # local; see below for the servers it needs
 uv run pytest -m live -n 2   # read-only checks against the sources in .env
 ```
+
+The local tests start their own servers and skip what is not installed: Postgres needs its server binaries, and S3 needs [SeaweedFS](https://github.com/seaweedfs/seaweedfs/releases) as `weed` on the `PATH`, or its location in `DATYVIA_SEAWEEDFS`.
 
 GitHub runs the local tests for every pull request and every push to `main`. It never contacts a real source.

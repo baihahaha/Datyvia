@@ -2,19 +2,24 @@
 
 # No postponed annotations here: FastAPI must see the local `Who` and `Admin` types.
 import logging
+import re
 import secrets
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import anyio
 from fastapi import Body, Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import Field
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
 from ..core.errors import DatyviaError, PermissionDenied
-from ..core.models import (NativeQueryRequest, ProfileRequest, ReadRequest, ResultPage, RetrieveRequest,
+from ..connector.executor import Download
+from ..core.models import (ItemPage, ItemRequest, ItemResult, ListItemsRequest, NativeQueryRequest, ProfileRequest, ReadRequest, ResultPage, RetrieveRequest,
                            SampleRequest, SearchRequest, Strict)
 from ..platform.identity import Caller
 from ..platform.runtime import Runtime
@@ -29,6 +34,10 @@ class SourceIn(Strict):
     config: dict[str, Any] = {}
     lineage_namespace: str | None = None
     scan_interval_hours: int | None = Field(24, ge=1)
+
+
+class ConfigIn(Strict):
+    config: dict[str, Any]
 
 
 class ResolveIn(Strict):
@@ -63,6 +72,38 @@ class PrincipalIn(Strict):
 
 class MemberIn(Strict):
     member_id: str
+
+
+class ItemResponse(StreamingResponse):
+    """Streams a download and always releases it, also when the caller leaves."""
+
+    def __init__(self, download: Download):
+        item = download.item
+        kind = item.content_type or ""
+        # The stored type and the key come from strangers, so a browser must neither run nor name anything by them.
+        headers = {"Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+                   "Datyvia-Generation": str(download.asset_version.generation),
+                   "Datyvia-Schema-Version": str(download.asset_version.schema_version)}
+        if item.size is not None:
+            headers["Content-Length"] = str(item.size)
+        if item.version and re.fullmatch(r"[\x21-\x7e]+", item.version):
+            headers["Datyvia-Item-Version"] = item.version
+        super().__init__(iter(download), headers=headers, media_type=kind if re.fullmatch(
+            r"[\w.+-]+/[\w.+-]+(; ?charset=[\w-]+)?", kind, re.ASCII) else "application/octet-stream")
+        self._download = download
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        late = None
+        try:
+            # Also ends a caller that stops reading, which the stream itself cannot notice.
+            with anyio.move_on_after(self._download.seconds) as late:
+                await super().__call__(scope, receive, send)
+        except (DatyviaError, ClientDisconnect) as e:
+            # The status was sent long ago. Ending without the promised bytes tells the caller.
+            log.warning("a download ended early: %s", getattr(e, "code", "the caller left"))
+        finally:
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(self._download.close, "timeout" if late and late.cancel_called else "cancelled")
 
 
 def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAPI:
@@ -146,6 +187,12 @@ def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAP
         record(who, "register_source", source_id, name=body.name)
         return {"source_id": source_id}
 
+    @app.patch("/v1/sources/{source_id}", status_code=204)
+    def configure(source_id: str, body: ConfigIn, who: Who) -> None:
+        connector.validate_config(catalog.authorize_source(who, "MANAGE", source_id).plugin, body.config)
+        catalog.configure_source(who, source_id, body.config)
+        record(who, "configure_source", source_id)
+
     @app.delete("/v1/sources/{source_id}", status_code=204)
     def remove(source_id: str, who: Who) -> None:
         catalog.remove_source(who, source_id)
@@ -225,6 +272,18 @@ def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAP
     @app.post("/v1/sources/{source_id}/native-query")
     def native_query(source_id: str, body: NativeQueryRequest, who: Who) -> ResultPage:
         return connector.native_query(who, source_id, body)
+
+    @app.post("/v1/assets/{asset_id}/items/list")
+    def list_items(asset_id: str, body: ListItemsRequest, who: Who) -> ItemPage:
+        return connector.list_items(who, asset_id, body)
+
+    @app.post("/v1/assets/{asset_id}/items/stat")
+    def stat_item(asset_id: str, body: ItemRequest, who: Who) -> ItemResult:
+        return connector.stat_item(who, asset_id, body)
+
+    @app.post("/v1/assets/{asset_id}/items/download", response_class=StreamingResponse)
+    def download(asset_id: str, body: ItemRequest, who: Who) -> ItemResponse:
+        return ItemResponse(connector.download(who, asset_id, body))
 
     # --- governance ---
 

@@ -49,11 +49,31 @@ class Catalog:
             row = self._db.one("SELECT * FROM assets WHERE id=?", asset_id)
             source = self.source_ref(row["source_id"])
             sensitive = self.governance.is_sensitive(asset_id)
+            reserved = self._reserved(row)
         return source, ResolvedAsset(
             asset_id=asset_id, status=row["status"], generation=row["generation"],
-            schema_version=row["schema_version"], verify_identity=sensitive,
+            schema_version=row["schema_version"], verify_identity=sensitive, reserved=reserved,
             kind=row["kind"], path=json.loads(row["path"]), native_id=row["native_id"],
             facets=json.loads(row["facets"]), native_properties=json.loads(row["native_properties"]))
+
+    def _reserved(self, row: Any) -> list[str]:
+        """Prefixes inside this storage asset that belong to other assets.
+
+        A prefix that is no longer scanned returns to the asset around it, except
+        while it carries its own sensitive mark. Then a person must clear that first.
+        """
+        here = json.loads(row["facets"]).get("storage")
+        if not here:
+            return []
+        found = []
+        for r in self._db.all("SELECT id, status, facets FROM assets WHERE source_id=? AND id<>?",
+                              row["source_id"], row["id"]):
+            there = json.loads(r["facets"]).get("storage")
+            if (there and there["container"] == here["container"] and there["prefix"] != here["prefix"]
+                    and there["prefix"].startswith(here["prefix"])
+                    and (r["status"] == "active" or self.governance.marked_below(r["id"], row["id"]))):
+                found.append(there["prefix"])
+        return sorted(found)
 
     def authorize_source(self, caller: Caller, privilege: str, source_id: str) -> SourceRef:
         with self._db.snapshot():
@@ -80,6 +100,13 @@ class Catalog:
                      " VALUES (?,?,?,?,?,?,?)", source_id, name, plugin, json.dumps(config),
                      json.dumps(secret_refs), lineage_namespace, scan_interval_hours)
         return source_id
+
+    def configure_source(self, caller: Caller, source_id: str, config: dict[str, Any]) -> None:
+        """Change the settings but keep the assets, with their grants and marks."""
+        self.governance.require(caller, "BROWSE", source_id)
+        if not caller.is_admin:
+            raise PermissionDenied("only an administrator can change sources")
+        self._db.run("UPDATE sources SET config=? WHERE id=?", json.dumps(config), source_id)
 
     def remove_source(self, caller: Caller, source_id: str) -> None:
         """Forget a source and everything cataloged under it. The source itself is untouched."""

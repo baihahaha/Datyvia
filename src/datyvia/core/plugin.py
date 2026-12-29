@@ -18,12 +18,18 @@ from .errors import UnsupportedCapability
 from .models import (
     AssetDescriptor,
     Capabilities,
+    Content,
     DiscoveryPage,
+    Item,
+    ItemPage,
+    ItemRequest,
     Limits,
     LineagePair,
+    ListItemsRequest,
     NativeQueryRequest,
     ProfileRequest,
     ReadRequest,
+    ResolvedAsset,
     ResultPage,
     RetrieveRequest,
     SampleRequest,
@@ -86,12 +92,28 @@ class Session(ABC):
     def profile(self, asset: AssetDescriptor, req: ProfileRequest, limits: Limits) -> ResultPage:
         raise UnsupportedCapability("profile is not supported")
 
+    # Object stores. `asset.owns(key)` decides which items belong to the asset:
+    # a listing must leave out all others, including from its cursor.
+
+    def list_items(self, asset: ResolvedAsset, req: ListItemsRequest, limits: Limits) -> ItemPage:
+        raise UnsupportedCapability("list is not supported")
+
+    def stat_item(self, asset: ResolvedAsset, req: ItemRequest, limits: Limits) -> Item:
+        raise UnsupportedCapability("stat is not supported")
+
+    def open_item(self, asset: ResolvedAsset, req: ItemRequest, limits: Limits) -> Content:
+        """Open the item without reading its content yet."""
+        raise UnsupportedCapability("download is not supported")
+
     def native_query(self, req: NativeQueryRequest, limits: Limits) -> ResultPage:
         raise UnsupportedCapability("native_query is not supported")
 
 
 class Plugin(ABC):
     manifest: ClassVar[Manifest]
+
+    def validate_config(self, config: dict[str, Any]) -> None:
+        """Raise InvalidRequest for settings that can never work. Must not contact the source."""
 
     @abstractmethod
     def connect(self, config: dict[str, Any], secrets: dict[str, str]) -> Session:

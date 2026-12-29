@@ -71,7 +71,23 @@ To notice changes early, read `GET /v1/changes` from your last position.
 - **Text order depends on the source.** Do not assume that two sources order text the same way.
 - **`BROWSE` shows metadata only.** Reading data, samples and profiles needs `READ`.
 
-## 5. What the Ontyvia trial showed
+## 5. Files
+
+Buckets and prefixes are assets. The files in them are not, so refer to a file by its asset and key:
+
+| Request | Result |
+|---|---|
+| `POST /v1/assets/{id}/items/list` with `prefix`, `limit`, `cursor` | Keys, sizes, times and versions |
+| `POST /v1/assets/{id}/items/stat` with `key` | The same facts and the content type of one file |
+| `POST /v1/assets/{id}/items/download` with `key` | The content |
+
+- **Use the asset that governs the file.** A file in `docs/hr/` is not found through `docs` if `docs/hr/` is an asset of its own.
+- **Use keys exactly as listed.** Do not encode or clean them up.
+- **Send `version` from the listing** to get HTTP 409 with the reason `item_changed` if the file has changed since.
+- **Compare the received bytes with `Content-Length`.** A failure midway closes the connection early. Most HTTP clients report this as an error. If the header is missing, look for a connection error.
+- **Do not trust the content type.** It is whatever the uploader claimed.
+
+## 6. What the Ontyvia trial showed
 
 On 2026-12-29, Ontyvia's own data engine ran on Datyvia through the example, without changes to Ontyvia. It used Neon and Astra DB, read-only.
 

@@ -32,11 +32,19 @@ class Runtime:
         """Settings come from the environment, with defaults for local use."""
         return cls(Path(os.environ.get("DATYVIA_HOME", ".datyvia")),
                    Path(os.environ.get("DATYVIA_ENV_FILE", ".env")),
+                   limits=Limits(max_download_bytes=_download_limit()),
                    record_query_text=os.environ.get("DATYVIA_AUDIT_QUERY_TEXT", "1") != "0")
 
     def close(self) -> None:
         self.connector.connections.close()
         self.db.close()
+
+
+def _download_limit() -> int:
+    text = os.environ.get("DATYVIA_MAX_DOWNLOAD_MB", "25")
+    if not text.isdecimal() or not 1 <= int(text) <= 100:
+        raise SystemExit("DATYVIA_MAX_DOWNLOAD_MB must be a whole number from 1 to 100")
+    return int(text) * 1024 * 1024
 
 
 def _signing_key(path: Path) -> bytes:

@@ -12,6 +12,7 @@ dependencies = [
     "psycopg-pool>=3.2",
     "httpx>=0.27",
     "python-dotenv>=1.0",
+    "botocore>=1.40",
 ]
 
 [project.scripts]
@@ -22,6 +23,7 @@ datyvia = "datyvia.cli:main"
 [project.entry-points."datyvia.plugins"]
 postgres = "datyvia.plugins.postgres:PostgresPlugin"
 astra = "datyvia.plugins.astra:AstraPlugin"
+s3 = "datyvia.plugins.s3:S3Plugin"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-xdist>=3.6"]
@@ -35,5 +37,5 @@ packages = ["src/datyvia"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not live'"
+addopts = "-m 'not live' --dist loadgroup"
 markers = ["live: read-only checks against the real sources in .env"]

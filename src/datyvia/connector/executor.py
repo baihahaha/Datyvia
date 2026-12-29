@@ -9,12 +9,14 @@ import json
 import secrets
 import threading
 import time
-from typing import Any, Callable
+from collections.abc import Callable, Iterator
+from typing import Any
 
 from ..catalog.service import Catalog, SourceRef
-from ..core.errors import (DatyviaError, InvalidRequest, NotFound, PermissionDenied, SourceError,
-                           StaleMetadata, UnsupportedCapability)
-from ..core.models import (AssetDescriptor, AssetVersion, Capabilities, Condition, Limits, LineagePair, NativeQueryRequest,
+from ..core.errors import (DatyviaError, InvalidRequest, LimitExceeded, NotFound, PermissionDenied, SourceError,
+                           SourceTimeout, StaleMetadata, UnsupportedCapability)
+from ..core.models import (AssetDescriptor, AssetVersion, Capabilities, Condition, Content, ItemPage, ItemRequest,
+                           ItemResult, Limits, LineagePair, ListItemsRequest, NativeQueryRequest,
                            ProfileRequest, ReadRequest, ResolvedAsset, ResultPage, RetrieveRequest, SampleRequest,
                            SearchRequest, narrow)
 from ..core.metadata import validate_scan
@@ -31,16 +33,19 @@ class ConnectionManager:
     def __init__(self, registry: PluginRegistry, store: SecretStore):
         self._registry = registry
         self._store = store
-        self._sessions: dict[str, tuple[Session, list[str]]] = {}
+        self._sessions: dict[str, tuple[Session, list[str], dict[str, Any]]] = {}
         self._lock = threading.Lock()
 
     def run(self, source: SourceRef, work: Callable[[Session], Any]) -> Any:
         with self._lock:
-            if source.id not in self._sessions:
+            known = self._sessions.get(source.id)
+            if known is None or known[2] != source.config:
                 values = {k: self._store.resolve(ref) for k, ref in source.secret_refs.items()}
                 session = self._registry.get(source.plugin).connect(source.config, values)
-                self._sessions[source.id] = (session, list(values.values()))
-            session, hidden = self._sessions[source.id]
+                self._sessions[source.id] = (session, list(values.values()), source.config)
+                if known:
+                    known[0].close()
+            session, hidden, _ = self._sessions[source.id]
         try:
             return work(session)
         except DatyviaError as e:
@@ -97,10 +102,15 @@ class Connector:
         manifest = self.registry.get(plugin).manifest
         if set(secret_refs) != set(manifest.secrets):
             raise InvalidRequest(f"{plugin} needs exactly these secrets: {', '.join(manifest.secrets)}")
-        if extra := set(config) - set(manifest.config):
-            raise InvalidRequest(f"{plugin} does not accept these settings: {', '.join(sorted(extra))}")
+        self.validate_config(plugin, config)
         for ref in secret_refs.values():
             SecretStore.validate(ref)
+
+    def validate_config(self, plugin: str, config: dict[str, Any]) -> None:
+        found = self.registry.get(plugin)
+        if extra := set(config) - set(found.manifest.config):
+            raise InvalidRequest(f"{plugin} does not accept these settings: {', '.join(sorted(extra))}")
+        found.validate_config(config)
 
     def check(self, source: SourceRef) -> dict[str, Any]:
         return self.connections.run(source, lambda s: s.check())
@@ -111,7 +121,10 @@ class Connector:
         if asset.status != "active":
             return {}
         plugin = self.registry.get(source.plugin)
-        return narrow(plugin.manifest.capabilities, plugin.capabilities(asset))
+        caps = narrow(plugin.manifest.capabilities, plugin.capabilities(asset))
+        if "download" in caps:
+            caps["download"].max_bytes = self._limits.max_download_bytes
+        return caps
 
     def capabilities(self, caller: Caller, asset_id: str) -> Capabilities:
         source, asset = self._catalog.resolve_and_authorize(caller, "BROWSE", asset_id)
@@ -148,6 +161,45 @@ class Connector:
             return page
         return self._run(caller, "profile", asset_id, req, work)
 
+    # --- items of an object store ---
+
+    def list_items(self, caller: Caller, asset_id: str, req: ListItemsRequest) -> ItemPage:
+        def work(session: Session, asset: ResolvedAsset) -> ItemPage:
+            # A cursor must not continue once other assets govern other prefixes.
+            binding = _digest([caller.id, asset_id, asset.generation, asset.schema_version, asset.reserved,
+                               req.model_dump(exclude={"cursor"})])
+            inner = req.model_copy(update={"cursor": self._open(req.cursor, binding)})
+            page = session.list_items(asset, inner, self._limits)
+            if not all(asset.owns(i.key) for i in page.items):
+                raise SourceError("the plug-in listed items that belong to another asset")
+            if page.next_cursor:
+                page.next_cursor = self._seal(page.next_cursor, binding)
+            return page
+        return self._run(caller, "list", asset_id, req, work, self._describe_key(req.prefix))
+
+    def stat_item(self, caller: Caller, asset_id: str, req: ItemRequest) -> ItemResult:
+        work = lambda s, a: ItemResult(item=_find_item(lambda: s.stat_item(a, req, self._limits)))
+        return self._run(caller, "stat", asset_id, req, work, self._describe_key(req.key))
+
+    def download(self, caller: Caller, asset_id: str, req: ItemRequest) -> Download:
+        """Open an item. The caller must close the result, which completes the audit record."""
+        def work(session: Session, asset: ResolvedAsset) -> Download:
+            most = self._limits.max_download_bytes
+            content = _find_item(lambda: session.open_item(asset, req, self._limits))
+            if content.item.size is not None and content.item.size > most:
+                content.close()
+                raise LimitExceeded(f"the item has {content.item.size} bytes; at most {most} can be downloaded",
+                                    details={"reason": "too_large", "size": content.item.size, "max_bytes": most})
+            return Download(content, most, self._limits.download_seconds)
+        return self._run(caller, "download", asset_id, req, work, self._describe_key(req.key))
+
+    def _describe_key(self, key: str) -> dict[str, Any]:
+        """A key can name a person, so its text is recorded only where query text is."""
+        if not key:
+            return {}
+        return {"key_sha256": hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest(),
+                **({"key": key} if self._record_query_text else {})}
+
     def native_query(self, caller: Caller, source_id: str, req: NativeQueryRequest) -> ResultPage:
         detail = {"query_sha256": hashlib.sha256(req.query.encode()).hexdigest(), "limit": req.limit}
         if self._record_query_text:
@@ -161,8 +213,8 @@ class Connector:
         return self._audited(caller, "native_query", source_id, detail, prepare)
 
     def _run(self, caller: Caller, operation: str, asset_id: str, req: Any,
-             work: Callable[[Session, ResolvedAsset], ResultPage]) -> ResultPage:
-        detail = _describe(req)
+             work: Callable[[Session, ResolvedAsset], Any], extra: dict[str, Any] | None = None) -> Any:
+        detail = {**_describe(req), **(extra or {})}
 
         def prepare():
             source, asset = self._catalog.resolve_and_authorize(caller, "READ", asset_id)
@@ -175,7 +227,7 @@ class Connector:
             _require_version(req, asset, version)
             _validate(operation, req, asset, self._capabilities(source, asset))
 
-            def versioned(session: Session) -> ResultPage:
+            def versioned(session: Session) -> Any:
                 page = work(session, asset)
                 page.asset_version = AssetVersion(**version)
                 return page
@@ -183,7 +235,7 @@ class Connector:
         return self._audited(caller, operation, asset_id, detail, prepare)
 
     def _audited(self, caller: Caller, operation: str, target_id: str, detail: dict[str, Any],
-                 prepare: Callable[[], tuple[SourceRef, str, Callable[[Session], ResultPage]]]) -> ResultPage:
+                 prepare: Callable[[], tuple[SourceRef, str, Callable[[Session], Any]]]) -> Any:
         request_id = "req_" + secrets.token_hex(8)
         try:
             source, name, work = prepare()
@@ -194,17 +246,24 @@ class Connector:
         # If this write fails, it raises and the source is never contacted.
         self._audit.write("start", request_id, caller, operation, target_id, name, **detail)
         started = time.monotonic()
-        outcome: dict[str, Any] = {"status": "error", "error": "SOURCE_ERROR"}
+
+        def finish(**outcome: Any) -> None:
+            self._audit.write("outcome", request_id, caller, operation, target_id, name, **outcome,
+                              duration_ms=round((time.monotonic() - started) * 1000))
         try:
-            page = self.connections.run(source, work)
-            outcome = {"status": "ok", "rows": len(page.rows)}
-            return page
-        except DatyviaError as e:
-            outcome["error"] = e.code
+            result = self.connections.run(source, work)
+        except BaseException as e:
+            finish(status="error", error=getattr(e, "code", "SOURCE_ERROR"))
             raise
-        finally:
-            outcome["duration_ms"] = round((time.monotonic() - started) * 1000)
-            self._audit.write("outcome", request_id, caller, operation, target_id, name, **outcome)
+        if isinstance(result, Download):
+            result.finish = finish  # not over until the last byte
+        elif isinstance(result, ItemPage):
+            finish(status="ok", items=len(result.items))
+        elif isinstance(result, ItemResult):
+            finish(status="ok", items=1)
+        else:
+            finish(status="ok", rows=len(result.rows))
+        return result
 
     # --- cursors: signed, and tied to one caller and one request ---
 
@@ -224,6 +283,65 @@ class Connector:
         except ValueError:
             pass
         raise InvalidRequest("the cursor is not valid for this caller, request and asset version")
+
+
+class Download:
+    """An item on its way to the caller: counted, limited, and audited when it ends."""
+
+    def __init__(self, content: Content, max_bytes: int, seconds: float):
+        self.item = content.item
+        self.asset_version: AssetVersion | None = None
+        self.finish: Callable[..., None] = lambda **_: None
+        self.seconds = seconds
+        self._content, self._max = content, max_bytes
+        self._deadline = time.monotonic() + seconds
+        self._sent = 0
+        self._outcome: dict[str, Any] | None = None
+        self._closed = False
+
+    def __iter__(self) -> Iterator[bytes]:
+        try:
+            for chunk in self._content.chunks:
+                # The stated size may be missing or wrong, so the real bytes count.
+                if self._sent + len(chunk) > self._max:
+                    raise LimitExceeded(f"the item is larger than {self._max} bytes")
+                if time.monotonic() > self._deadline:
+                    raise SourceTimeout(f"the download took longer than {self.seconds:g} seconds")
+                self._sent += len(chunk)
+                yield chunk
+            if self.item.size not in (None, self._sent):
+                raise SourceError("the source ended the item early")
+            self._outcome = {"status": "ok"}
+        except DatyviaError as e:
+            self._outcome = {"status": "error", "error": e.code}
+            raise
+        except Exception as e:
+            self._outcome = {"status": "error", "error": "SOURCE_ERROR"}
+            raise SourceError(f"reading the item failed: {type(e).__name__}") from None
+
+    def close(self, otherwise: str = "cancelled") -> None:
+        """Release the source. `otherwise` is recorded if the item did not end by itself.
+        `bytes` counts what was handed over, not what the caller received."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._content.close()
+        finally:
+            self.finish(**(self._outcome or {"status": otherwise}), bytes=self._sent)
+
+
+def _find_item(find: Callable[[], Any]) -> Any:
+    try:
+        return find()
+    except NotFound:
+        raise _no_item() from None
+
+
+def _no_item() -> NotFound:
+    """The same answer whether the item does not exist or belongs to another
+    asset, so nobody can use it to probe for hidden items."""
+    return NotFound("this asset has no such item")
 
 
 def _digest(value: Any) -> str:
@@ -251,7 +369,7 @@ def _require_version(req: Any, asset: ResolvedAsset, version: dict[str, int]) ->
                                 f" but it is now {current}.", details={"reason": "version_changed", **version})
 
 
-def _validate(operation: str, req: Any, asset: AssetDescriptor, caps: Capabilities) -> None:
+def _validate(operation: str, req: Any, asset: ResolvedAsset, caps: Capabilities) -> None:
     """Reject what the asset cannot do before contacting the source."""
     cap = caps.get(operation)
     if cap is None:
@@ -279,6 +397,10 @@ def _validate(operation: str, req: Any, asset: AssetDescriptor, caps: Capabiliti
         if unknown := sorted(set(used) - known):
             raise InvalidRequest(f"unknown fields: {', '.join(unknown)}")
 
+    if isinstance(req, ItemRequest) and not asset.owns(req.key):
+        raise _no_item()
+    if isinstance(req, ListItemsRequest) and req.prefix and not req.prefix.startswith(asset.facets["storage"]["prefix"]):
+        raise InvalidRequest(f"the prefix must start with '{asset.facets['storage']['prefix']}'")
     if isinstance(req, RetrieveRequest) and set(req.key) != set(asset.primary_key()):
         raise InvalidRequest(f"the key must have exactly these fields: {', '.join(asset.primary_key())}")
     if isinstance(req, SearchRequest):

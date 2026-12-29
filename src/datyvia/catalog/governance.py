@@ -95,6 +95,17 @@ class Governance:
             todo += self._drawn_from(current)
         return False
 
+    def marked_below(self, asset_id: str, container_id: str) -> bool:
+        """Whether the asset, or anything between it and the container, is marked sensitive."""
+        current: str | None = asset_id
+        while current and current != container_id:
+            mark = self.curated(current)
+            if mark["sensitive"] or mark["sensitive_fields"]:
+                return True
+            row = self._db.one("SELECT parent_id FROM assets WHERE id=?", current)
+            current = row["parent_id"] if row else None
+        return False
+
     def _drawn_from(self, asset_id: str) -> list[str]:
         """Assets whose data a view shows, as read from its definition. Reported
         lineage does not count, because it describes copies made in the past."""

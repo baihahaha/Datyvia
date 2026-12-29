@@ -24,6 +24,7 @@ jobs:
     env:
       # Fail instead of skipping if the Postgres server is missing.
       DATYVIA_REQUIRE_POSTGRES: "1"
+      DATYVIA_REQUIRE_S3: "1"
       UV_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,6 +37,17 @@ jobs:
             sudo apt-get update && sudo apt-get install -y postgresql
           fi
           dirname "$(ls /usr/lib/postgresql/*/bin/initdb | sort -V | tail -1)" >> "$GITHUB_PATH"
+      - name: Install SeaweedFS, an S3-compatible test server
+        env:
+          VERSION: "4.59"
+          SHA256: 6d4d63ecde9772b34aea4a23d159179dab050ad5d0163d2718d619c88728d8ab
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/weed.tar.gz" \
+            "https://github.com/seaweedfs/seaweedfs/releases/download/$VERSION/linux_amd64.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/weed.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/weed"
+          tar -xzf "$RUNNER_TEMP/weed.tar.gz" -C "$RUNNER_TEMP/weed" weed
+          echo "$RUNNER_TEMP/weed" >> "$GITHUB_PATH"
       - run: uv sync --locked
       # Live tests are excluded by default, so no source credentials are needed.
       - run: uv run pytest -n 4 --tb=short

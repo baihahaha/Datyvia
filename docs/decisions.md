@@ -33,6 +33,8 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | T4 | Plug-ins are Python packages found through the `datyvia.plugins` entry point | A separate package can add a source without changing the core | Medium |
 | T5 | Astra DB is called over HTTP, without its SDK | Fewer dependencies and direct control of paging and errors | Easy |
 | T6 | A single-page web interface with no build step | Owners need a way to manage tags and access | Easy |
+| T7 | The S3 plug-in uses `botocore`, the core of the AWS SDK | Request signing is security code that should not be rewritten. It is lighter than the full SDK | Easy |
+| T8 | SeaweedFS is the S3 test server | MinIO's free edition is no longer maintained. The plug-in itself uses only the standard interface | Easy |
 
 ### Behaviour settled while building
 
@@ -60,6 +62,11 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | B20 | Data requests can name the asset version they expect | A saved mapping must not read data that now means something else. It is optional, so exploring stays simple |
 | B21 | A changed comment is not a new schema version | It would end every saved reference for no reason |
 | B22 | Empty values sort last in both directions | Sources differ, so consumers need one rule |
+| B23 | An object belongs to the most specific cataloged prefix, and only that asset can open it | A grant on a bucket must not open a protected folder inside it |
+| B24 | Object keys are checked as given and in plain form | The test server opened `hr/x` for `/hr/x` and `hr\x`, which would have bypassed B23 |
+| B25 | Removing a sensitive prefix from the settings does not open its objects | A settings change is not a decision to share |
+| B26 | Downloads pass through Datyvia, up to 25 MB by default and 100 MB at most | Temporary links could not be audited or ended |
+| B27 | A source's settings can change without registering it again | Registering again would lose all grants and marks |
 
 ## Open questions
 
@@ -87,7 +94,7 @@ Each question has a current answer that the prototype follows.
 | Q11 | Should agents connect through MCP? | Yes, as the next adapter over the same operations |
 | Q12 | Are row and column permissions needed? | Later. For now, marking one field sensitive protects the whole table |
 | Q13 | Should Datyvia detect sensitive data by itself? | Not yet. It could suggest marks for an owner to confirm |
-| Q14 | Which source comes third? | MinIO, then Iceberg with Trino, then watsonx.data |
+| Q14 | Which source comes next? | Iceberg with Trino, then watsonx.data. S3 is built |
 
 ## Known limits of the prototype
 
@@ -100,5 +107,9 @@ Each question has a current answer that the prototype follows.
 - **New content without a declared field goes unnoticed.** This affects document collections, and Astra DB tables replaced between two scans.
 - **A redefined Postgres view goes unnoticed until the next scan**, because `CREATE OR REPLACE VIEW` keeps the view's identity.
 - **Views that read through a function have incomplete lineage**, so a changed table behind the function does not pause them.
+- **S3 permissions are not reported.** Datyvia cannot tell whether an access key can also write.
+- **A bucket that is deleted and created again** between two scans looks the same as before.
+- **The same bucket registered twice** has separate permissions in each source, so a protected prefix in one is not protected in the other.
+- **File names that differ only in upper and lower case** count as different. A store that ignores case could open a protected file under another spelling.
 - **Missing assets are never purged**, and asset search checks every asset in turn.
 - **Lineage has gaps** wherever a pipeline does not report to Datyvia.
