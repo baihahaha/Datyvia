@@ -434,7 +434,7 @@ sequenceDiagram
 
 ## 7. Public interface
 
-The operations below are independent of any protocol. REST, a Python SDK, a CLI and an MCP adapter would all be thin layers over them.
+The operations below are independent of any protocol. REST and MCP are thin layers over them, and a Python SDK would be another. MCP offers agents only the operations that read.
 
 | Group | Operations |
 |---|---|

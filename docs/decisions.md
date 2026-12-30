@@ -35,6 +35,7 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | T6 | A single-page web interface with no build step | Owners need a way to manage tags and access | Easy |
 | T7 | The S3 plug-in uses `botocore`, the core of the AWS SDK | Request signing is security code that should not be rewritten. It is lighter than the full SDK | Easy |
 | T8 | SeaweedFS is the S3 test server | MinIO's free edition is no longer maintained. The plug-in itself uses only the standard interface | Easy |
+| T9 | MCP uses the official Python library, version 2 | It supports the current protocol and older clients. Its lower-level interface is used, because the simpler one ignores misspelled arguments | Easy |
 
 ### Behaviour settled while building
 
@@ -67,6 +68,10 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | B25 | Removing a sensitive prefix from the settings does not open its objects | A settings change is not a decision to share |
 | B26 | Downloads pass through Datyvia, up to 25 MB by default and 100 MB at most | Temporary links could not be audited or ended |
 | B27 | A source's settings can change without registering it again | Registering again would lose all grants and marks |
+| B28 | Agents connect through MCP on the same server, at `/mcp`, with the same tokens | It is a second thin adapter, so permissions and audit cannot differ from REST |
+| B29 | MCP offers no native queries, administration or writing | A native query bypasses asset permissions, and an agent can be misled by text it reads |
+| B30 | An MCP result over 60,000 characters is refused, not cut | Agents have little room for text, and a silent cut would look complete |
+| B31 | MCP returns only text files, up to 50 KB | Larger and other files need the REST download |
 
 ## Open questions
 
@@ -91,10 +96,10 @@ Each question has a current answer that the prototype follows.
 | Q8 | Should a rebuilt table keep its permissions? | Yes, unless it is sensitive. See B9 |
 | Q9 | When does Ontyvia need to write data? | Not before version 2. It needs its own design for approval, repeated requests and conflicts |
 | Q10 | Should `read` support joins or totals? | No. Use native queries until a real need appears |
-| Q11 | Should agents connect through MCP? | Yes, as the next adapter over the same operations |
+| Q11 | How should agents sign in to MCP? | With a Datyvia token in a header. Clients that only support browser sign-in cannot connect until Q1 is answered |
 | Q12 | Are row and column permissions needed? | Later. For now, marking one field sensitive protects the whole table |
 | Q13 | Should Datyvia detect sensitive data by itself? | Not yet. It could suggest marks for an owner to confirm |
-| Q14 | Which source comes next? | Iceberg with Trino, then watsonx.data. S3 is built |
+| Q14 | Which source comes next? | Iceberg with Trino, then watsonx.data. S3 and MCP are built |
 
 ## Known limits of the prototype
 
@@ -111,5 +116,7 @@ Each question has a current answer that the prototype follows.
 - **A bucket that is deleted and created again** between two scans looks the same as before.
 - **The same bucket registered twice** has separate permissions in each source, so a protected prefix in one is not protected in the other.
 - **File names that differ only in upper and lower case** count as different. A store that ignores case could open a protected file under another spelling.
+- **MCP answers only on this computer.** Requests to any other host name are refused, and clients that can only start a local program (stdio) are not supported.
+- **Text in the data can try to mislead an agent.** Datyvia tells agents to treat it as data, but cannot enforce that. Limit what an agent may read.
 - **Missing assets are never purged**, and asset search checks every asset in turn.
 - **Lineage has gaps** wherever a pipeline does not report to Datyvia.

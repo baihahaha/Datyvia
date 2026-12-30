@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
+from starlette.routing import Route
 
 from ..core.errors import DatyviaError, PermissionDenied
 from ..connector.executor import Download
@@ -23,6 +24,7 @@ from ..core.models import (ItemPage, ItemRequest, ItemResult, ListItemsRequest, 
                            SampleRequest, SearchRequest, Strict)
 from ..platform.identity import Caller
 from ..platform.runtime import Runtime
+from .mcp import McpEndpoint
 
 log = logging.getLogger("datyvia")
 
@@ -109,6 +111,7 @@ class ItemResponse(StreamingResponse):
 def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAPI:
     rt = runtime or Runtime.default()
     catalog, connector, gov = rt.catalog, rt.connector, rt.catalog.governance
+    mcp = McpEndpoint(rt)
     stop = threading.Event()
 
     def run_due_scans() -> None:
@@ -123,11 +126,13 @@ def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAP
     async def lifespan(_: FastAPI):
         if scheduler:
             threading.Thread(target=run_due_scans, daemon=True).start()
-        yield
+        async with mcp.lifespan():
+            yield
         stop.set()
         rt.close()
 
     app = FastAPI(title="Datyvia", version="0.1.0", lifespan=lifespan)
+    app.router.routes.append(Route("/mcp", mcp))  # for agents; it checks tokens itself
 
     def caller(authorization: Annotated[str | None, Header()] = None,
                x_datyvia_on_behalf_of: Annotated[str | None, Header()] = None) -> Caller:

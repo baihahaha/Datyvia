@@ -53,7 +53,7 @@ uv run datyvia add-source files s3 \
 
 ## Use it from an agent
 
-Create a service, then grant it access to a source or asset:
+Create a service, then grant it access to a source or asset. Never give an agent an administrator token.
 
 ```sh
 API=http://127.0.0.1:8080/v1
@@ -63,6 +63,26 @@ curl -X POST $API/grants -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"principal_id": "prn_...", "privilege": "READ", "target_id": "ast_..."}'
 ```
+
+### Through MCP
+
+`datyvia serve` also answers [MCP](https://modelcontextprotocol.io) at `http://127.0.0.1:8080/mcp`. Add it to any MCP client that supports HTTP and custom headers. The names in the settings file vary by client; many use this form:
+
+```json
+{
+  "mcpServers": {
+    "datyvia": {
+      "type": "http",
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": { "Authorization": "Bearer dty_..." }
+    }
+  }
+}
+```
+
+The agent gets 11 read-only tools to find, describe and read data. Permissions, limits and the audit trail are the same as in the REST API. There are no tools for native queries or administration.
+
+### Through the REST API
 
 The agent finds an asset, then reads it:
 
