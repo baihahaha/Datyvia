@@ -10,13 +10,14 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 from ..catalog.service import Catalog, SourceRef
 from ..core.errors import (DatyviaError, InvalidRequest, LimitExceeded, NotFound, PermissionDenied, SourceError,
                            SourceTimeout, StaleMetadata, UnsupportedCapability)
 from ..core.models import (AssetDescriptor, AssetVersion, Capabilities, Condition, Content, ItemPage, ItemRequest,
-                           ItemResult, Limits, LineagePair, ListItemsRequest, NativeQueryRequest,
+                           ItemResult, Limits, LineagePair, ListItemsRequest, NativeQueryRequest, Origin,
                            ProfileRequest, ReadRequest, ResolvedAsset, ResultPage, RetrieveRequest, SampleRequest,
                            SearchRequest, narrow)
 from ..core.metadata import validate_scan
@@ -27,43 +28,97 @@ from ..platform.secrets import SecretStore
 from .registry import PluginRegistry
 
 
-class ConnectionManager:
-    """Keeps one session per source and keeps secrets out of error messages."""
+@dataclass
+class _Connection:
+    session: Session
+    hidden: list[str]  # secret values, to keep out of error messages
+    config: dict[str, Any]
+    origin: Origin
+    users: int = 0
+    retired: bool = False
 
-    def __init__(self, registry: PluginRegistry, store: SecretStore):
+
+class ConnectionManager:
+    """Keeps one session per source, keeps secrets out of error messages, and
+    refuses data requests through a connection that was never scanned."""
+
+    def __init__(self, registry: PluginRegistry, store: SecretStore, key: bytes):
         self._registry = registry
         self._store = store
-        self._sessions: dict[str, tuple[Session, list[str], dict[str, Any]]] = {}
+        self._key = key
+        self._open: dict[str, _Connection] = {}
         self._lock = threading.Lock()
 
-    def run(self, source: SourceRef, work: Callable[[Session], Any]) -> Any:
+    def _secrets(self, source: SourceRef) -> dict[str, str]:
+        return {k: self._store.resolve(ref) for k, ref in source.secret_refs.items()}
+
+    def _origin(self, source: SourceRef, values: dict[str, str]) -> Origin:
+        """Keyed hashes, because the parts include passwords."""
+        def digest(*parts: Any) -> str:
+            text = json.dumps([source.plugin, *parts], sort_keys=True)
+            return hmac.new(self._key, text.encode(), "sha256").hexdigest()
+        return Origin(digest("connection", source.config, values),
+                      digest("target", self._registry.get(source.plugin).target(source.config, values)))
+
+    def identify(self, source: SourceRef) -> Origin:
+        """What a connection made now would use. Does not contact the source."""
+        return self._origin(source, self._secrets(source))
+
+    def _acquire(self, source: SourceRef, scanned_only: bool) -> _Connection:
         with self._lock:
-            known = self._sessions.get(source.id)
-            if known is None or known[2] != source.config:
-                values = {k: self._store.resolve(ref) for k, ref in source.secret_refs.items()}
-                session = self._registry.get(source.plugin).connect(source.config, values)
-                self._sessions[source.id] = (session, list(values.values()), source.config)
-                if known:
-                    known[0].close()
-            session, hidden, _ = self._sessions[source.id]
+            known = self._open.get(source.id)
+            # A scan reads the secrets again, so it notices that they changed.
+            if not (known and scanned_only and known.config == source.config
+                    and known.origin.connection == source.connection):
+                values = self._secrets(source)
+                origin = self._origin(source, values)
+                if scanned_only and origin.connection != source.connection:
+                    raise StaleMetadata(f"the settings or secrets of '{source.name}' changed. Its data cannot be used"
+                                        " until a scan with them succeeds.", details={"reason": "source_changed"})
+                if known is None or known.origin != origin:
+                    session = self._registry.get(source.plugin).connect(source.config, values)
+                    self._open[source.id] = _Connection(session, list(values.values()), source.config, origin)
+                    if known:
+                        self._retire(known)
+                    known = self._open[source.id]
+            known.users += 1
+            return known
+
+    @staticmethod
+    def _retire(connection: _Connection) -> None:
+        """Close it once the last request that uses it has ended."""
+        connection.retired = True
+        if not connection.users:
+            connection.session.close()
+
+    def run(self, source: SourceRef, work: Callable[[Session], Any], scanned_only: bool = True) -> Any:
+        return self.run_with_origin(source, work, scanned_only)[0]
+
+    def run_with_origin(self, source: SourceRef, work: Callable[[Session], Any],
+                        scanned_only: bool = False) -> tuple[Any, Origin]:
+        used = self._acquire(source, scanned_only)
         try:
-            return work(session)
+            return work(used.session), used.origin
         except DatyviaError as e:
-            for value in hidden:
+            for value in used.hidden:
                 e.message = e.message.replace(value, "[secret]")
             raise
         except Exception as e:
             # An unexpected message could hold anything, so only its type is shown.
             raise SourceError(f"the {source.plugin} plug-in failed: {type(e).__name__}") from e
+        finally:
+            with self._lock:
+                used.users -= 1
+                if used.retired:
+                    self._retire(used)
 
     def forget(self, source_id: str) -> None:
         with self._lock:
-            entry = self._sessions.pop(source_id, None)
-        if entry:
-            entry[0].close()
+            if known := self._open.pop(source_id, None):
+                self._retire(known)
 
     def close(self) -> None:
-        for source_id in list(self._sessions):
+        for source_id in list(self._open):
             self.forget(source_id)
 
 
@@ -72,7 +127,7 @@ class Connector:
                  signing_key: bytes, limits: Limits | None = None, record_query_text: bool = True):
         self._catalog = catalog
         self.registry = registry
-        self.connections = ConnectionManager(registry, store)
+        self.connections = ConnectionManager(registry, store, signing_key)
         self._audit = audit
         self._key = signing_key
         self._limits = limits or Limits()
@@ -80,7 +135,7 @@ class Connector:
 
     # --- used by the Catalog ---
 
-    def discover(self, source: SourceRef) -> tuple[list[AssetDescriptor], list[LineagePair]]:
+    def discover(self, source: SourceRef) -> tuple[list[AssetDescriptor], list[LineagePair], Origin]:
         declared = self.registry.get(source.plugin).manifest.native_properties
 
         def work(session: Session):
@@ -94,7 +149,8 @@ class Connector:
                     if problem := validate_scan(found, declared):
                         raise SourceError(f"the {source.plugin} plug-in returned invalid metadata: {problem}")
                     return found, session.extract_lineage()
-        return self.connections.run(source, work)
+        (found, lineage), origin = self.connections.run_with_origin(source, work)
+        return found, lineage, origin
 
     # --- sources ---
 
@@ -113,7 +169,7 @@ class Connector:
         found.validate_config(config)
 
     def check(self, source: SourceRef) -> dict[str, Any]:
-        return self.connections.run(source, lambda s: s.check())
+        return self.connections.run(source, lambda s: s.check(), scanned_only=False)
 
     # --- capabilities ---
 

@@ -97,6 +97,10 @@ class TrinoPlugin(Plugin):
         if "schemas" in config and not (isinstance(config["schemas"], str) and _names(config["schemas"])):
             raise InvalidRequest("'schemas' must name at least one schema, or be left out")
 
+    def target(self, config: dict[str, Any], secrets: dict[str, str]) -> Any:
+        address = _address(secrets["url"])
+        return [address.scheme, address.host, address.port, config["catalog"]]
+
     def connect(self, config: dict[str, Any], secrets: dict[str, str]) -> Session:
         return TrinoSession(secrets["url"], config["catalog"], _names(config.get("schemas", "")))
 
@@ -110,16 +114,21 @@ class TrinoPlugin(Plugin):
         return caps
 
 
+def _address(url: str) -> httpx.URL:
+    try:
+        address = httpx.URL(url)
+    except httpx.InvalidURL:
+        address = httpx.URL("")
+    if address.scheme not in ("http", "https") or not address.host or not address.username:
+        raise InvalidRequest("the Trino address must look like https://user:password@host")
+    if address.password and address.scheme != "https":
+        raise InvalidRequest("a Trino password can only be sent over https")
+    return address
+
+
 class TrinoSession(Session):
     def __init__(self, url: str, catalog: str, schemas: list[str]):
-        try:
-            address = httpx.URL(url)
-        except httpx.InvalidURL:
-            address = httpx.URL("")
-        if address.scheme not in ("http", "https") or not address.host or not address.username:
-            raise InvalidRequest("the Trino address must look like https://user:password@host")
-        if address.password and address.scheme != "https":
-            raise InvalidRequest("a Trino password can only be sent over https")
+        address = _address(url)
         self._catalog, self._schemas = catalog, schemas
         self._http = httpx.Client(
             base_url=address.copy_with(username=None, password=None, path="/", query=None), timeout=httpx.Timeout(30, connect=15),

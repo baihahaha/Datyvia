@@ -108,6 +108,32 @@ def test_retyped_field_needs_a_person(ctx):
     assert review(api, saved, ["id"])["status"] == "compatible"  # not a field it uses
 
 
+def _keyed(nullable=False, keys=("id",), links=("other",)):
+    a = t()
+    a.facets["schema"]["fields"][0]["nullable"] = nullable
+    a.facets["constraints"] = {"primary_key": list(keys), "foreign_keys": [
+        {"fields": ["name"], "references": {"path": ["s", target], "fields": ["id"]}} for target in links]}
+    return a
+
+
+@pytest.mark.parametrize("change,used,word", [
+    (dict(nullable=True), ["id"], "can now be empty"), (dict(nullable=True), ["name"], None),
+    (dict(keys=()), ["name"], "primary key"), (dict(keys=("id", "name")), ["id"], "primary key"),
+    (dict(links=()), ["name"], "links"), (dict(links=("elsewhere",)), ["name"], "links"),
+    (dict(links=()), ["id"], None), (dict(nullable=True), ["nope"], "was not there")])
+def test_review_covers_keys_and_empty_values(world, change, used, word):
+    sid = world.source(_keyed())
+    api = client(world, world.admin)
+    saved = reference(api, "mem", ["s", "a"])
+    rescan(world, sid, _keyed(**change))
+    result = review(api, saved, used)
+    assert result["current"]["schema_version"] == 2
+    assert result["status"] == ("incompatible" if word else "compatible")
+    assert word is None or any(word in p for p in result["problems"])
+    unknown = review(api, {**saved, "schema_version": 9}, used)
+    assert unknown["status"] == "incompatible" and "not known" in unknown["problems"][0]
+
+
 def test_literal_dot_is_not_a_path(world):
     """Field names are used as they are, so `a.b` is one field."""
     sid = world.source(t(fields=("a.b", "a"), rows=(("dotted", "plain"),)))

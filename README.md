@@ -48,7 +48,7 @@ uv run datyvia add-source files s3 \
 
 - Leave out `endpoint` for AWS, and add `--config region=...` if needed. Use a key that can only list and read.
 - Here, files in `docs/hr/` belong to that folder only. They cannot be listed or opened through the bucket, so you can mark the folder sensitive.
-- To change the folders later, use `uv run datyvia configure files --config scopes=...`. Grants and marks are kept.
+- To change the folders later, use `uv run datyvia configure files --config scopes=...`. Grants and marks are kept, and files can be opened again once the scan it starts has succeeded.
 - Downloads are limited to 25 MB. Set `DATYVIA_MAX_DOWNLOAD_MB` to allow up to 100.
 
 ## Add Iceberg tables

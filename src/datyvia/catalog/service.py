@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from ..core.errors import DatyviaError, InvalidRequest, NotFound, PermissionDenied
-from ..core.models import AssetDescriptor, LineagePair, ResolvedAsset
+from ..core.models import AssetDescriptor, LineagePair, Origin, ResolvedAsset
 from ..platform.db import Database, now
 from ..platform.identity import Caller
 from .discovery import apply_scan
@@ -25,12 +25,13 @@ class SourceRef:
     plugin: str
     config: dict[str, Any]
     secret_refs: dict[str, str]
+    connection: str | None = None  # the one last scanned successfully
 
 
 class DiscoveryPort(Protocol):
     """The only thing the Catalog may ask of the Connector."""
 
-    def discover(self, source: SourceRef) -> tuple[list[AssetDescriptor], list[LineagePair]]: ...
+    def discover(self, source: SourceRef) -> tuple[list[AssetDescriptor], list[LineagePair], Origin]: ...
 
 
 class Catalog:
@@ -86,7 +87,8 @@ class Catalog:
         r = self._db.one("SELECT * FROM sources WHERE id=?", source_id)
         if not r:
             raise NotFound(f"{source_id} was not found")
-        return SourceRef(r["id"], r["name"], r["plugin"], json.loads(r["config"]), json.loads(r["secret_refs"]))
+        return SourceRef(r["id"], r["name"], r["plugin"], json.loads(r["config"]), json.loads(r["secret_refs"]),
+                         r["connection"])
 
     def register_source(self, caller: Caller, name: str, plugin: str, config: dict[str, Any],
                         secret_refs: dict[str, str], lineage_namespace: str | None = None,
@@ -102,7 +104,8 @@ class Catalog:
         return source_id
 
     def configure_source(self, caller: Caller, source_id: str, config: dict[str, Any]) -> None:
-        """Change the settings but keep the assets, with their grants and marks."""
+        """Change the settings but keep the assets, with their grants and marks.
+        Their data cannot be read until a scan with the new settings succeeds."""
         self.governance.require(caller, "BROWSE", source_id)
         if not caller.is_admin:
             raise PermissionDenied("only an administrator can change sources")
@@ -131,18 +134,22 @@ class Catalog:
         number = self._db.one("UPDATE sources SET scans_started=scans_started+1 WHERE id=?"
                               " RETURNING scans_started", source_id)["scans_started"]
         try:
-            found, lineage = connector.discover(source)
+            found, lineage, origin = connector.discover(source)
         except DatyviaError as e:
             # Nothing is applied, so a failed scan can never remove assets.
             self._db.run("UPDATE sources SET last_scan_at=?,last_scan_status='failed',last_scan_error=?"
                          " WHERE id=? AND scan_applied<?", now(), f"{e.code}: {e.message}", source_id, number)
             raise
-        result = apply_scan(self._db, self.governance, source_id, number, found, lineage)
+        result = apply_scan(self._db, self.governance, source_id, number, found, lineage, origin)
         if "superseded" in result:
             return result
         self._db.run("UPDATE sources SET last_scan_at=?,last_scan_status='ok',last_scan_error=NULL WHERE id=?",
                      now(), source_id)
         return result
+
+    def scheduled_sources(self) -> list[SourceRef]:
+        rows = self._db.all("SELECT id FROM sources WHERE scan_interval_hours IS NOT NULL")
+        return [self.source_ref(r["id"]) for r in rows]
 
     def due_sources(self) -> list[str]:
         rows = self._db.all(
@@ -174,7 +181,8 @@ class Catalog:
         result = {**self._public(row), "native_id": row["native_id"], "facets": json.loads(row["facets"]),
                   "native_properties": json.loads(row["native_properties"]),
                   "treated_as_sensitive": self.governance.is_sensitive(asset_id),
-                  "review_required": self.governance.own_review(asset_id),
+                  "review_required": (review := self.governance.own_review(asset_id)),
+                  "review_id": row["review_id"] if review else None,
                   # Only the ones this caller may know about. `can_read` covers the rest.
                   "paused_by": [i for i in self.governance.upstream_reviews(asset_id)
                                 if self.governance.allows(caller, "BROWSE", i)],

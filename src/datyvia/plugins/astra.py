@@ -38,6 +38,9 @@ class AstraPlugin(Plugin):
             "retrieve": OperationCapability(), "sample": OperationCapability(),
         })
 
+    def target(self, config: dict[str, Any], secrets: dict[str, str]) -> Any:
+        return secrets["endpoint"].rstrip("/").lower()
+
     def connect(self, config: dict[str, Any], secrets: dict[str, str]) -> Session:
         if not secrets["endpoint"].startswith("https://"):
             raise InvalidRequest("the Astra endpoint must start with https://")

@@ -51,6 +51,11 @@ def version(w, a):
     return {"generation": asset["generation"], "schema_version": asset["schema_version"]}
 
 
+def reviewed(w, a):
+    """What an owner who looks at the asset now would approve."""
+    return {**version(w, a), "review_id": w.call("GET", f"/assets/{a}")["review_id"]}
+
+
 # --- missing assets ---
 
 
@@ -111,8 +116,8 @@ def test_sensitive_change_pauses_reading_until_approved(ctx, change, reason):
     asset = w.call("GET", f"/assets/{a}")
     assert reason in asset["review_required"][0]
     assert rescan(w, sid, t(**change)) == [] and not can_read(w, a, token)  # another scan does not clear it
-    w.call("POST", f"/assets/{a}/approve", token, status=403, json=version(w, a))
-    w.call("POST", f"/assets/{a}/approve", status=204, json=version(w, a))
+    w.call("POST", f"/assets/{a}/approve", token, status=403, json=reviewed(w, a))
+    w.call("POST", f"/assets/{a}/approve", status=204, json=reviewed(w, a))
     assert can_read(w, a, token)
     assert "approve" in [e["operation"] for e in w.call("GET", "/audit?limit=10")]
 
@@ -129,7 +134,7 @@ def test_approval_must_name_the_version_reviewed(ctx):
     w, sid, a, token = ctx
     mark(w, a)
     rescan(w, sid, t(native="2"))
-    seen = version(w, a)
+    seen = reviewed(w, a)
     rescan(w, sid, t(native="2", fields=("id", "name", "passport")))
     w.call("POST", f"/assets/{a}/approve", status=409, json=seen)
     assert not can_read(w, a, token)
@@ -176,11 +181,11 @@ def overlap(world, sid, slow):
         def discover(self, source):
             started.set()
             release.wait(5)
-            return slow()
+            return *slow(), world.rt.connector.connections.identify(source)
 
     class Fast:
         def discover(self, source):
-            return [BOX, t(), t("b", "7")], []
+            return [BOX, t(), t("b", "7")], [], world.rt.connector.connections.identify(source)
 
     def run():
         try:

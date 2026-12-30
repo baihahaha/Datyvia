@@ -11,6 +11,7 @@ is gone. `review` then says whether the mapped fields are still the same.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -57,9 +58,10 @@ def reference(api: Datyvia, source: str, path: list[str]) -> dict[str, Any]:
 def review(api: Datyvia, ref: dict[str, Any], used: list[str]) -> dict[str, Any]:
     """Compare a saved reference with the asset as it is now.
 
-    `same` needs nothing. `compatible` means the fields in use did not change, so
-    the reference can move to `current`. Anything else needs a person, and
-    `problems` says why.
+    `same` needs nothing. `compatible` means that nothing the mapping relies on
+    changed: the fields in use, the keys that identify a row, and the links from
+    those fields. The reference can then move to `current`. Anything else needs
+    a person, and `problems` says why.
     """
     asset = api.call("GET", f"/assets/{ref['asset_id']}")
     current = {k: asset[k] for k in ("asset_id", "generation", "schema_version")}
@@ -67,18 +69,43 @@ def review(api: Datyvia, ref: dict[str, Any], used: list[str]) -> dict[str, Any]
         return {"status": "missing", "problems": ["the asset is no longer in its source"], "current": current}
     if current == ref:
         return {"status": "same", "problems": [], "current": current}
-    versions = {v["version"]: {f["name"]: f for f in v.get("schema", {}).get("fields", [])}
-                for v in api.call("GET", f"/assets/{ref['asset_id']}/history")}
-    before, now = versions[ref["schema_version"]], versions[current["schema_version"]]
+    versions = {v["version"]: v for v in api.call("GET", f"/assets/{ref['asset_id']}/history")}
     problems = []
     if current["generation"] != ref["generation"]:
         problems.append("the asset was replaced by another one with the same name")
-    for name in used:
-        if name in before and name not in now:
-            problems.append(f"field '{name}' is gone")
-        elif name in before and before[name]["native_type"] != now[name]["native_type"]:
-            problems.append(f"field '{name}' changed from {before[name]['native_type']} to {now[name]['native_type']}")
+    if ref["schema_version"] in versions and current["schema_version"] in versions:
+        problems += _differences(versions[ref["schema_version"]], versions[current["schema_version"]], used)
+    else:
+        problems.append("the version the mapping was made for is not known")
     return {"status": "incompatible" if problems else "compatible", "problems": problems, "current": current}
+
+
+def _differences(old: dict[str, Any], new: dict[str, Any], used: list[str]) -> list[str]:
+    before, now = ({f["name"]: f for f in v.get("schema", {}).get("fields", [])} for v in (old, new))
+    problems = []
+    for name in used:
+        if name not in before:
+            problems.append(f"field '{name}' was not there when the mapping was made")
+        elif name not in now:
+            problems.append(f"field '{name}' is gone")
+        else:
+            was, is_ = before[name], now[name]
+            if (was["native_type"], was["type"]) != (is_["native_type"], is_["type"]):
+                problems.append(f"field '{name}' changed from {was['native_type']} to {is_['native_type']}")
+            if was.get("nullable") is False and is_.get("nullable") is not False:
+                problems.append(f"field '{name}' can now be empty")
+    keys, new_keys = old.get("constraints", {}), new.get("constraints", {})
+    # Without its key, a table can hold the same object twice, whichever fields are used.
+    if sorted(keys.get("primary_key", [])) != sorted(new_keys.get("primary_key", [])):
+        problems.append("the primary key changed")
+    if _links(keys, used) != _links(new_keys, used):
+        problems.append("the links to other assets changed")
+    return problems
+
+
+def _links(constraints: dict[str, Any], used: list[str]) -> list[str]:
+    return sorted(json.dumps([k["fields"], k["references"]], sort_keys=True)
+                  for k in constraints.get("foreign_keys", []) if set(k["fields"]) & set(used))
 
 
 def _decode(value: Any, type_: str) -> Any:

@@ -8,7 +8,8 @@ from conformance import check_discovery
 from conftest import World
 from object_store import OWNER, READER, client, running
 
-from datyvia.core.errors import InvalidRequest, SourceDenied, SourceUnavailable
+from datyvia.core.errors import InvalidRequest, SourceDenied, SourceError, SourceUnavailable
+from datyvia.core.models import Limits, ListItemsRequest, ResolvedAsset
 from datyvia.plugins.s3 import S3Plugin
 
 pytestmark = pytest.mark.xdist_group("s3")  # one server for all of them
@@ -125,12 +126,47 @@ def test_protected_prefix_cannot_be_reached_through_its_bucket(world, key):
 def test_large_hidden_prefix_is_skipped_in_one_step(world):
     world.add("many,many/secret/")
     many = world.id("many", source="files")
-    session = world.rt.connector.connections._sessions[next(iter(world.rt.connector.connections._sessions))][0]
+    session = next(iter(world.rt.connector.connections._open.values())).session
     asked = []
     session._s3.meta.events.register("before-parameter-build.s3", lambda params, model, **_: asked.append(model.name))
     assert [i["key"] for i in world.items(many, limit=10)["items"]] == [*(f"a{i:02}" for i in range(5)), *(f"z{i}" for i in range(20, 25))]
     assert len(asked) == 2  # up to the hidden prefix, then after it
     assert every(world, many, limit=5)[-1] == "z24"
+
+
+class FakeStore:
+    """Lists keys like S3 does, or always the same page, and gives up on an endless listing."""
+
+    def __init__(self, keys, stuck=False):
+        self.keys, self.stuck, self.calls = sorted(keys), stuck, 0
+
+    def list_objects_v2(self, Bucket, Prefix, MaxKeys, StartAfter=""):
+        self.calls += 1
+        assert self.calls < 50, "the listing never ends"
+        left = [k for k in self.keys if k.startswith(Prefix) and (self.stuck or k > StartAfter)]
+        return {"Contents": [{"Key": k} for k in left[:MaxKeys]], "IsTruncated": self.stuck or len(left) > MaxKeys}
+
+
+def listing(store, reserved, limit):
+    session = S3Plugin().connect({"scopes": "b"}, READER)
+    session._s3 = store
+    asset = ResolvedAsset(asset_id="ast_1", status="active", generation=1, schema_version=1, verify_identity=False,
+                          kind="object_store", path=["b"], reserved=reserved,
+                          facets={"storage": {"container": "b", "prefix": ""}})
+    return session.list_items(asset, ListItemsRequest(limit=limit), Limits())
+
+
+def test_listing_ends_whatever_the_hidden_keys_are_called():
+    last = chr(0x10FFFF)
+    hidden = ["hr/a", f"hr/{last}", *(f"hr/{last}{i}" for i in range(5)), f"hr/{last}{last}{last}"]
+    page = listing(FakeStore(["a", *hidden, "z"]), ["hr/"], 1)
+    assert [i.key for i in page.items] == ["a"] and page.next_cursor
+    assert [i.key for i in listing(FakeStore(["a", *hidden, "z"]), ["hr/"], 2).items] == ["a", "z"]
+
+
+def test_store_that_repeats_a_page_is_refused():
+    with pytest.raises(SourceError, match="in order"):
+        listing(FakeStore(["a", "b"], stuck=True), [], 5)
 
 
 def test_deleted_bucket_becomes_missing(world, endpoint):

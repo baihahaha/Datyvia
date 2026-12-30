@@ -115,6 +115,14 @@ class Plugin(ABC):
     def validate_config(self, config: dict[str, Any]) -> None:
         """Raise InvalidRequest for settings that can never work. Must not contact the source."""
 
+    def target(self, config: dict[str, Any], secrets: dict[str, str]) -> Any:
+        """The place these settings lead to, as JSON values, without what may change
+        there, such as a password. If it differs, every asset counts as replaced.
+
+        By default any change is a new place, which is safe but strict. Must not
+        contact the source. Only a hash of the answer is kept."""
+        return [config, secrets]
+
     @abstractmethod
     def connect(self, config: dict[str, Any], secrets: dict[str, str]) -> Session:
         """Create a session. Should not contact the source until it is used."""

@@ -24,7 +24,7 @@ def main() -> None:
     p.add_argument("plugin")
     p.add_argument("--secret", action="append", default=[], metavar="KEY=env:NAME")
     p.add_argument("--config", action="append", default=[], metavar="KEY=VALUE")
-    p = sub.add_parser("configure", help="change a source's settings and scan it; its assets keep their grants")
+    p = sub.add_parser("configure", help="change a source's settings and scan it; its assets keep their grants and can be read again after that")
     p.add_argument("name")
     p.add_argument("--config", action="append", required=True, metavar="KEY=VALUE")
     p = sub.add_parser("scan", help="scan a source, or all of them")

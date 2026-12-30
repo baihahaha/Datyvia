@@ -46,7 +46,7 @@ If either differs, the request fails with HTTP 409 and the source is not contact
 |---|---|---|
 | `version_changed` | The asset changed since you saved the reference | Review the mapping |
 | `missing` | The last scan did not find the asset | Wait for it to return, or remap |
-| `source_changed` | The source changed and Datyvia has not scanned it yet | Ask for a scan, then review |
+| `source_changed` | The source, or the settings that lead to it, changed and Datyvia has not scanned it yet | Ask for a scan, then review |
 
 Successful results include `asset_version`, so you can record where a value came from. Leave the expected versions out when exploring.
 
@@ -54,10 +54,12 @@ The version is the one Datyvia last **observed**. A change made since the last s
 
 ## 3. Review a changed asset
 
-`GET /v1/assets/{id}/history` returns the fields of every version. Compare only the fields you use:
+`GET /v1/assets/{id}/history` returns the fields of every version. Compare what your mapping relies on: the fields you use, whether they can be empty, the primary key and the links to other assets.
 
-- **Fields unchanged, same generation:** move the reference to the new version.
-- **A field is gone or has another type:** a person should correct the mapping.
+- **None of that changed, same generation:** move the reference to the new version.
+- **A field is gone, has another type or can now be empty:** a person should correct the mapping.
+- **The primary key changed:** a person should check it, even if you do not use the key. The table may now hold the same object twice.
+- **The old version is not in the history, or never had the field:** a person should check it.
 - **New generation:** a person should confirm that it still holds the same kind of data, even if every field looks the same.
 
 To notice changes early, read `GET /v1/changes` from your last position.

@@ -94,7 +94,7 @@ function notice(a) {
   if (a.paused_by.length && !a.review_required.length) return el('p', { className: 'error', textContent: 'Reading is paused because this asset draws on sensitive data that changed. Approve that asset first: ' }, ...a.paused_by.map(id => button('Open it', () => open(id))));
   if (!a.review_required.length) return null;
   const out = el('div');
-  return el('div', {}, el('p', { className: 'error', textContent: 'Reading is paused because this sensitive asset changed. ' + a.review_required.join(' ') }), a.can_manage ? button('Approve and resume reading', async () => { try { await api(`/assets/${a.asset_id}/approve`, 'POST', { generation: a.generation, schema_version: a.schema_version }); open(a.asset_id); } catch (e) { out.replaceChildren(fail(e)); } }, 'primary') : null, out);
+  return el('div', {}, el('p', { className: 'error', textContent: 'Reading is paused because this sensitive asset changed. ' + a.review_required.join(' ') }), a.can_manage ? button('Approve and resume reading', async () => { try { await api(`/assets/${a.asset_id}/approve`, 'POST', { generation: a.generation, schema_version: a.schema_version, review_id: a.review_id }); open(a.asset_id); } catch (e) { out.replaceChildren(fail(e)); } }, 'primary') : null, out);
 }
 function schema(a, ops) {
   const s = a.facets.schema, k = a.facets.constraints || {}, v = a.facets.vector, out = [];

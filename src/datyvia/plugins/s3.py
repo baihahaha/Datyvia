@@ -23,7 +23,7 @@ CHUNK = 64 * 1024
 MAX_SCOPES = 200
 DENIED = {"AccessDenied", "403", "InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken", "InvalidToken",
           "AllAccessDisabled", "AccountProblem"}
-AFTER_ALL = chr(0x10FFFF)  # sorts after every key that continues a prefix
+AFTER_ALL = chr(0x10FFFF)  # sorts after nearly every key that continues a prefix
 
 
 class S3Plugin(Plugin):
@@ -39,6 +39,9 @@ class S3Plugin(Plugin):
     def validate_config(self, config: dict[str, Any]) -> None:
         _scopes(config)
         _endpoint(config)
+
+    def target(self, config: dict[str, Any], secrets: dict[str, str]) -> Any:
+        return _server(_endpoint(config), config.get("region") or "us-east-1")
 
     def connect(self, config: dict[str, Any], secrets: dict[str, str]) -> Session:
         return S3Session(_scopes(config), _endpoint(config), config.get("region") or "us-east-1", secrets)
@@ -73,6 +76,10 @@ def _endpoint(config: dict[str, Any]) -> str | None:
             url.scheme == "https" or (url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost", "::1"))):
         raise InvalidRequest("the endpoint must start with https://. Plain http:// is allowed on this computer only")
     return endpoint
+
+
+def _server(endpoint: str | None, region: str) -> str:
+    return endpoint or f"aws:{region}"
 
 
 @contextmanager
@@ -110,7 +117,7 @@ class S3Session(Session):
     def __init__(self, scopes: dict[str, list[str]], endpoint: str | None, region: str, secrets: dict[str, str]):
         self._scopes = scopes
         # Part of each native ID, so the same bucket name on another server is another asset.
-        self._server = hashlib.sha256((endpoint or f"aws:{region}").encode()).hexdigest()[:12]
+        self._server = hashlib.sha256(_server(endpoint, region).encode()).hexdigest()[:12]
         self._s3 = botocore.session.Session().create_client(
             "s3", endpoint_url=endpoint, region_name=region, aws_access_key_id=secrets["access_key_id"],
             aws_secret_access_key=secrets["secret_access_key"],
@@ -174,8 +181,12 @@ class S3Session(Session):
                     if len(items) == req.limit:
                         return ItemPage(items=items, next_cursor=items[-1].key)
                     items.append(_item(key, entry, entry.get("Size")))
+                if key <= after:  # or this could go on forever
+                    raise SourceError("the object store does not list keys in order")
                 after = key
-                if hidden := next((r for r in asset.reserved if key.startswith(r)), None):
+                hidden = next((r for r in asset.reserved if key.startswith(r)), None)
+                # A key can sort even after that, if it continues with the last character there is.
+                if hidden is not None and key < hidden + AFTER_ALL:
                     after = hidden + AFTER_ALL
                     break
             else:

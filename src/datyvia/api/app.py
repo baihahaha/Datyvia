@@ -58,6 +58,7 @@ class CuratedIn(Strict):
 class ApproveIn(Strict):
     generation: int
     schema_version: int
+    review_id: str | None  # required, so that nobody approves without naming what they saw
 
 
 class GrantIn(Strict):
@@ -108,6 +109,21 @@ class ItemResponse(StreamingResponse):
                 await run_in_threadpool(self._download.close, "timeout" if late and late.cancel_called else "cancelled")
 
 
+def changed_sources(rt: Runtime, tried: dict[str, str]) -> list[str]:
+    """Sources that cannot be read until they are scanned, because their settings
+    or secrets changed. Each change is tried once here, then on the normal schedule."""
+    found = []
+    for source in rt.catalog.scheduled_sources():
+        try:
+            current = rt.connector.connections.identify(source).connection
+        except DatyviaError:
+            continue  # a secret is missing; a scan would only fail too
+        if current != source.connection and tried.get(source.id) != current:
+            tried[source.id] = current
+            found.append(source.id)
+    return found
+
+
 def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAPI:
     rt = runtime or Runtime.default()
     catalog, connector, gov = rt.catalog, rt.connector, rt.catalog.governance
@@ -115,8 +131,9 @@ def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAP
     stop = threading.Event()
 
     def run_due_scans() -> None:
+        tried: dict[str, str] = {}
         while not stop.wait(60):
-            for source_id in catalog.due_sources():
+            for source_id in [*catalog.due_sources(), *changed_sources(rt, tried)]:
                 try:
                     catalog.scan(source_id, connector)
                 except Exception as e:  # one bad source must not stop the others
@@ -301,8 +318,9 @@ def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAP
 
     @app.post("/v1/assets/{asset_id}/approve", status_code=204)
     def approve(asset_id: str, body: ApproveIn, who: Who) -> None:
-        gov.approve(who, asset_id, body.generation, body.schema_version)
-        record(who, "approve", asset_id, generation=body.generation, schema_version=body.schema_version)
+        gov.approve(who, asset_id, body.generation, body.schema_version, body.review_id)
+        record(who, "approve", asset_id, generation=body.generation, schema_version=body.schema_version,
+               review_id=body.review_id)
 
     @app.get("/v1/grants")
     def grants(target_id: str, who: Who) -> list[dict[str, Any]]:

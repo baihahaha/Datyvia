@@ -130,14 +130,18 @@ class Governance:
         row = self._db.one("SELECT review FROM assets WHERE id=?", asset_id)
         return json.loads(row["review"]) if row and row["review"] and self.is_sensitive(asset_id) else []
 
-    def approve(self, caller: Caller, asset_id: str, generation: int, schema_version: int) -> None:
-        """Resume reading with the existing grants. The caller names the version
-        they reviewed, so a change that arrives meanwhile is not approved unseen."""
+    def approve(self, caller: Caller, asset_id: str, generation: int, schema_version: int,
+                review_id: str | None) -> None:
+        """Resume reading with the existing grants. The caller names the version and
+        the review they saw, so a change that arrives meanwhile is not approved
+        unseen. The version is not enough: a view can start to show other
+        sensitive data without changing itself."""
         self.require(caller, "MANAGE", asset_id)
         if not asset_id.startswith("ast_"):
             raise InvalidRequest("only an asset can be approved")
-        if not self._db.run("UPDATE assets SET review=NULL WHERE id=? AND generation=? AND schema_version=?",
-                            asset_id, generation, schema_version):
+        if not self._db.run("UPDATE assets SET review=NULL,review_id=NULL WHERE id=? AND generation=?"
+                            " AND schema_version=? AND review_id IS ?",
+                            asset_id, generation, schema_version, review_id):
             raise StaleMetadata("the asset has changed since you reviewed it; look at it again")
 
     # --- grants ---

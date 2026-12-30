@@ -6,7 +6,7 @@ import psycopg
 import pytest
 from conftest import World
 from memory_plugin import table
-from test_lifecycle import can_read, mark, rescan, t, version
+from test_lifecycle import can_read, mark, rescan, reviewed, t, version
 
 from datyvia.core.metadata import validate_scan
 from datyvia.core.models import AssetDescriptor
@@ -79,7 +79,7 @@ def test_replaced_table_pauses_every_view_over_it(ctx):
     assert w.plugin.calls == calls  # the source was never contacted
     view = w.call("GET", f"/assets/{ids['w']}")
     assert view["review_required"] == [] and view["paused_by"] == [ids["a"]] and not view["can_read"]
-    w.call("POST", f"/assets/{ids['a']}/approve", status=204, json=version(w, ids["a"]))
+    w.call("POST", f"/assets/{ids['a']}/approve", status=204, json=reviewed(w, ids["a"]))
     assert all(can_read(w, i, token) for i in ids.values())
 
 
@@ -94,6 +94,33 @@ def test_paused_view_does_not_name_a_hidden_table(ctx):
                                        headers={"Authorization": f"Bearer {token}"}, json={}).text
 
 
+def test_old_approval_does_not_settle_a_new_review(world):
+    """The view moves from one sensitive table to another, so neither its version nor the reason changes."""
+    w = world
+    tables = [t("b1", "1"), t("b2", "2"), t("v", "5")]
+    sid = w.source(*tables)
+    pid, token = w.principal("agent")
+    v = w.id("s", "v")
+    w.grant(pid, "READ", v)
+    for name in ("b1", "b2", "v"):
+        mark(w, w.id("s", name))
+    w.plugin.lineage = [(["s", "b1"], ["s", "v"])]
+    rescan(w, sid, *tables)
+    first = reviewed(w, v)
+    assert rescan(w, sid, *tables) == [] and reviewed(w, v) == first  # nothing new, so still the same review
+    w.plugin.lineage = [(["s", "b2"], ["s", "v"])]
+    rescan(w, sid, *tables)
+    second = reviewed(w, v)
+    assert version(w, v) == {k: first[k] for k in ("generation", "schema_version")}
+    w.call("POST", f"/assets/{v}/approve", status=409, json=first)
+    w.call("POST", f"/assets/{v}/approve", status=409, json={**second, "review_id": None})
+    w.call("POST", f"/assets/{v}/approve", status=400, json=version(w, v))  # leaving it out is no way around
+    assert not can_read(w, v, token)
+    w.call("POST", f"/assets/{v}/approve", status=204, json=second)
+    assert can_read(w, v, token) and w.call("GET", f"/assets/{v}")["review_id"] is None
+    assert next(e for e in w.call("GET", "/audit?limit=9") if e["operation"] == "approve")["detail"]["review_id"] == second["review_id"]
+
+
 def test_view_that_starts_using_sensitive_data_is_paused(world):
     w = world
     sid = w.source(t(), t("v", "5"))
@@ -105,7 +132,7 @@ def test_view_that_starts_using_sensitive_data_is_paused(world):
     w.plugin.lineage = [(["s", "a"], ["s", "v"])]
     assert rescan(w, sid, t(), t("v", "5")) == ["review_required"]
     assert not can_read(w, v, token)
-    w.call("POST", f"/assets/{v}/approve", status=204, json=version(w, v))
+    w.call("POST", f"/assets/{v}/approve", status=204, json=reviewed(w, v))
     assert can_read(w, v, token)
     assert rescan(w, sid, t(), t("v", "5")) == [] and can_read(w, v, token)
 

@@ -94,6 +94,14 @@ class LineagePair(BaseModel):
     downstream: list[str]
 
 
+@dataclass(frozen=True)
+class Origin:
+    """Where a scan came from, as opaque text that can only be compared."""
+
+    connection: str  # changes with any setting or secret
+    target: str  # changes only if they lead to another place
+
+
 # --- Capabilities -----------------------------------------------------------
 
 

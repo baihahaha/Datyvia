@@ -152,7 +152,9 @@ Some sources, such as Astra DB, give no native ID. There, an asset counts as rep
 - **Ordinary assets keep their grants.** Many pipelines rebuild tables every night, so asking for approval each time would lock consumers out.
 - **Sensitive assets pause** when they are replaced *or gain a field*. Nobody can read them until someone with `MANAGE` approves the new version. A new field matters as much as a replacement, because an old grant would expose it.
 
-Approval names the generation and schema version that were reviewed, so a later change is never approved unseen.
+Approval names the generation, the schema version and the review that were seen, so a later change is never approved unseen. The review has its own ID because a view can start to show other sensitive data without changing itself.
+
+**What a change of settings or secrets does:** no data is read until a scan with the new ones has succeeded, because the catalog still describes what the old ones led to. The plug-in says which place they lead to. If it is another place, such as another database, every asset counts as replaced, even with the same names and native IDs: a copied database has both. A new password for the same place changes no version.
 
 When one physical table is reachable through two sources, Datyvia records two assets. An administrator can link them as `same_as`. The link is informational and does not share grants.
 
@@ -264,6 +266,7 @@ The Catalog keeps a stored copy of technical metadata, because search, history a
 Rules for scans:
 
 - **Incomplete scans change nothing.** Results are applied only after the whole scan succeeds, so an asset is never marked `missing` by mistake.
+- **A scan counts only for the settings and secrets it used.** If they change while it runs, data stays closed until the next scan.
 - **A newer scan wins.** If two scans overlap, results from the one that started first are discarded once the other has finished.
 - **Missing assets cannot be read.** Their metadata and history stay visible, but data operations fail with `STALE_METADATA` until a scan finds the asset again.
 - **Missing assets are kept for a retention period.** Their descriptions, grants and lineage return if the asset does.
@@ -345,6 +348,8 @@ Every plug-in must implement:
 | `discover` | Return assets in pages, and say whether the scan completed |
 
 It may also implement `read`, `search`, `retrieve`, `sample`, `profile`, `native_query` and `extract_lineage`, and for object stores `list_items`, `stat_item` and `open_item`. `mutate` and `subscribe` are reserved names.
+
+It should implement `target`, which names the place its settings lead to, without the account. Without it, every change of a setting or password counts as another place.
 
 Rules for plug-ins:
 

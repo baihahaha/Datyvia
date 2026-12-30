@@ -8,7 +8,7 @@ from collections import Counter
 from typing import Any
 
 from ..core.errors import NotFound
-from ..core.models import AssetDescriptor, LineagePair
+from ..core.models import AssetDescriptor, LineagePair, Origin
 from ..platform.db import Database, now
 from .governance import Governance
 
@@ -58,7 +58,7 @@ def _upstreams(db: Database, source_id: str) -> dict[str, set[str]]:
 
 
 def apply_scan(db: Database, governance: Governance, source_id: str, scan_number: int,
-               found: list[AssetDescriptor], lineage: list[LineagePair]) -> dict[str, int]:
+               found: list[AssetDescriptor], lineage: list[LineagePair], origin: Origin) -> dict[str, int]:
     """Record a complete scan. Callers must never pass a partial one."""
     counts: Counter[str] = Counter()
     at = now()
@@ -69,18 +69,22 @@ def apply_scan(db: Database, governance: Governance, source_id: str, scan_number
                at, asset_id, source_id, type_, _dump(detail))
 
     with db.transaction():
-        source = db.one("SELECT scan_applied FROM sources WHERE id=?", source_id)
+        source = db.one("SELECT scan_applied, target FROM sources WHERE id=?", source_id)
         if not source:
             raise NotFound("the source was removed during the scan")
         if source["scan_applied"] > scan_number:
             return {"superseded": 1}  # a scan that started later already finished
-        db.run("UPDATE sources SET scan_applied=? WHERE id=?", scan_number, source_id)
+        # In another place, equal names and native IDs prove nothing.
+        moved = source["target"] not in (None, origin.target)
+        db.run("UPDATE sources SET scan_applied=?,connection=?,target=? WHERE id=?",
+               scan_number, origin.connection, origin.target, source_id)
         reasons: dict[str, list[str]] = {}
         existing = [dict(r) for r in db.all("SELECT * FROM assets WHERE source_id=?", source_id)]
         by_path = {r["path"]: r for r in existing}
         found_paths = {_dump(a.path) for a in found}
         # Only assets that vanished from their old location can have been renamed.
-        vanished = {r["native_id"]: r for r in existing if r["native_id"] and r["path"] not in found_paths}
+        vanished = {r["native_id"]: r for r in existing
+                    if r["native_id"] and r["path"] not in found_paths and not moved}
         ids: dict[str, str] = {}
         # A scan may add protection but never remove it. Only a person can.
         was_sensitive = {r["id"] for r in existing if governance.is_sensitive(r["id"])}
@@ -116,10 +120,11 @@ def apply_scan(db: Database, governance: Governance, source_id: str, scan_number
                     event(asset_id, "restored", path=asset.path)
                 if old["path"] != path:
                     event(asset_id, "renamed", old_path=json.loads(old["path"]), path=asset.path)
-                elif _is_new_generation(old, asset):
+                elif moved or _is_new_generation(old, asset):
                     generation += 1
                     event(asset_id, "recreated", path=asset.path, generation=generation)
-                    reasons.setdefault(asset_id, []).append("The asset was replaced in the source.")
+                    reasons.setdefault(asset_id, []).append(
+                        "The source now leads to another place." if moved else "The asset was replaced in the source.")
                 if _structure(json.loads(old["facets"])) != structure:
                     version += 1
                     db.run("INSERT INTO schema_versions VALUES (?,?,?,?)", asset_id, version, structure, at)
@@ -138,6 +143,8 @@ def apply_scan(db: Database, governance: Governance, source_id: str, scan_number
             if row["id"] not in seen and row["status"] != "missing":
                 db.run("UPDATE assets SET status='missing' WHERE id=?", row["id"])
                 event(row["id"], "missing", path=json.loads(row["path"]))
+        if moved:  # an ID from the old place must not match one in the new place later
+            db.run("UPDATE assets SET native_id=NULL WHERE source_id=? AND status='missing'", source_id)
 
         db.run("DELETE FROM lineage WHERE origin='extracted' AND downstream IN"
                " (SELECT id FROM assets WHERE source_id=?)", source_id)
@@ -159,7 +166,9 @@ def apply_scan(db: Database, governance: Governance, source_id: str, scan_number
             if governance.is_sensitive(asset_id):
                 pending = json.loads(db.one("SELECT review FROM assets WHERE id=?", asset_id)["review"] or "[]")
                 pending += [w for w in why if w not in pending]
-                db.run("UPDATE assets SET review=? WHERE id=?", _dump(pending), asset_id)
+                # A new ID even if the words are the same: this is something nobody has reviewed yet.
+                db.run("UPDATE assets SET review=?,review_id=? WHERE id=?", _dump(pending),
+                       "rev_" + secrets.token_hex(6), asset_id)
                 event(asset_id, "review_required", reasons=pending)
 
     counts["assets"] = len(found)

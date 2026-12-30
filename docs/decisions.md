@@ -1,6 +1,6 @@
 # Datyvia Decisions and Open Questions
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 This file records what was decided for the first prototype, and what is still open. The design itself is in [architecture.md](architecture.md), and decisions D1 to D10 are explained in its section 11.
 
@@ -78,6 +78,10 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | B34 | A Trino view is not readable if Trino does not tell what it reads | It could show sensitive data, and nobody would know |
 | B35 | A table that Trino cannot describe fails the scan | Recording it without fields would look like a real change. The `schemas` setting can leave it out |
 
+| B36 | After a source's settings or secrets change, nothing is read until a scan succeeds | Old permissions would otherwise apply to data nobody has cataloged. The cost is a short pause, also after a new password. The server scans by itself within about a minute, unless the source is scanned by hand only |
+| B37 | A source that leads to another place has all its assets replaced | A copied database has the same names and native IDs. Ordinary assets keep their grants, and sensitive ones wait for approval, as in B9 |
+| B38 | An approval names the review it answers | A view can switch to other sensitive data without a new version, and an old approval would have covered it |
+
 ## Open questions
 
 Each question has a current answer that the prototype follows.
@@ -104,7 +108,7 @@ Each question has a current answer that the prototype follows.
 | Q11 | How should agents sign in to MCP? | With a Datyvia token in a header. Clients that only support browser sign-in cannot connect until Q1 is answered |
 | Q12 | Are row and column permissions needed? | Later. For now, marking one field sensitive protects the whole table |
 | Q13 | Should Datyvia detect sensitive data by itself? | Not yet. It could suggest marks for an owner to confirm |
-| Q14 | Which source comes next? | watsonx.data. S3, MCP and Iceberg with Trino are built |
+| Q14 | Which source comes next? | None for now. A first real use through Ontyvia comes next, and watsonx.data waits until someone needs it |
 
 ## Known limits of the prototype
 

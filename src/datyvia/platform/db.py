@@ -78,6 +78,15 @@ MIGRATIONS = [
         "ALTER TABLE sources ADD COLUMN scans_started INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE sources ADD COLUMN scan_applied INTEGER NOT NULL DEFAULT 0",
     ],
+    [
+        # Which settings and secrets the last applied scan used, and which place
+        # they led to. Both are keyed hashes. NULL means unknown, so a scan is needed.
+        "ALTER TABLE sources ADD COLUMN connection TEXT",
+        "ALTER TABLE sources ADD COLUMN target TEXT",
+        # Names one pending review, so that an approval cannot settle a later one.
+        "ALTER TABLE assets ADD COLUMN review_id TEXT",
+        "UPDATE assets SET review_id='rev_' || lower(hex(randomblob(6))) WHERE review IS NOT NULL",
+    ],
 ]
 
 

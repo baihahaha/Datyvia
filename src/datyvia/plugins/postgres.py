@@ -12,6 +12,7 @@ from typing import Any, Iterator
 import psycopg
 from psycopg import errors as pg
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from psycopg_pool import ConnectionPool, PoolTimeout
 
 from ..core.errors import (DatyviaError, InvalidRequest, SourceDenied, SourceError, SourceTimeout, SourceUnavailable,
@@ -95,6 +96,16 @@ class PostgresPlugin(Plugin):
             "retrieve": OperationCapability(), "sample": OperationCapability(), "profile": OperationCapability(),
             "native_query": OperationCapability(max_results=1000),
         })
+
+    def target(self, config: dict[str, Any], secrets: dict[str, str]) -> Any:
+        try:
+            parts = conninfo_to_dict(secrets["dsn"])
+        except psycopg.Error:
+            raise InvalidRequest("the Postgres connection string is not valid") from None  # it may hold a password
+        # Postgres falls back to the user's name for the database. A hosted
+        # service may choose the server by an option.
+        return [parts.get("host"), parts.get("hostaddr"), str(parts.get("port") or 5432),
+                parts.get("dbname") or parts.get("user"), parts.get("options"), parts.get("service")]
 
     def connect(self, config: dict[str, Any], secrets: dict[str, str]) -> Session:
         return PostgresSession(secrets["dsn"])
