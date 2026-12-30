@@ -36,6 +36,7 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | T7 | The S3 plug-in uses `botocore`, the core of the AWS SDK | Request signing is security code that should not be rewritten. It is lighter than the full SDK | Easy |
 | T8 | SeaweedFS is the S3 test server | MinIO's free edition is no longer maintained. The plug-in itself uses only the standard interface | Easy |
 | T9 | MCP uses the official Python library, version 2 | It supports the current protocol and older clients. Its lower-level interface is used, because the simpler one ignores misspelled arguments | Easy |
+| T10 | Trino is called over HTTP, without its Python library | The protocol is small, and Datyvia needs control of time limits, cancelling and errors | Easy |
 
 ### Behaviour settled while building
 
@@ -72,6 +73,10 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | B29 | MCP offers no native queries, administration or writing | A native query bypasses asset permissions, and an agent can be misled by text it reads |
 | B30 | An MCP result over 60,000 characters is refused, not cut | Agents have little room for text, and a silent cut would look complete |
 | B31 | MCP returns only text files, up to 50 KB | Larger and other files need the REST download |
+| B32 | One Trino source is one catalog | Each catalog has its own owner, account and permissions |
+| B33 | Iceberg results have pages only when sorted | A page needs an order, and ordering a whole table by default would be slow. Every page comes from the same snapshot |
+| B34 | A Trino view is not readable if Trino does not tell what it reads | It could show sensitive data, and nobody would know |
+| B35 | A table that Trino cannot describe fails the scan | Recording it without fields would look like a real change. The `schemas` setting can leave it out |
 
 ## Open questions
 
@@ -99,7 +104,7 @@ Each question has a current answer that the prototype follows.
 | Q11 | How should agents sign in to MCP? | With a Datyvia token in a header. Clients that only support browser sign-in cannot connect until Q1 is answered |
 | Q12 | Are row and column permissions needed? | Later. For now, marking one field sensitive protects the whole table |
 | Q13 | Should Datyvia detect sensitive data by itself? | Not yet. It could suggest marks for an owner to confirm |
-| Q14 | Which source comes next? | Iceberg with Trino, then watsonx.data. S3 and MCP are built |
+| Q14 | Which source comes next? | watsonx.data. S3, MCP and Iceberg with Trino are built |
 
 ## Known limits of the prototype
 
@@ -118,5 +123,8 @@ Each question has a current answer that the prototype follows.
 - **File names that differ only in upper and lower case** count as different. A store that ignores case could open a protected file under another spelling.
 - **MCP answers only on this computer.** Requests to any other host name are refused, and clients that can only start a local program (stdio) are not supported.
 - **Text in the data can try to mislead an agent.** Datyvia tells agents to treat it as data, but cannot enforce that. Limit what an agent may read.
+- **A replaced Iceberg table goes unnoticed if it reuses the old storage location.** Trino gives every new table its own location by default, but other tools may not.
+- **A Trino view over another catalog** has no link to that catalog's tables, so a sensitive mark there does not protect it. The same holds for tables the source account cannot see.
+- **Trino sign-in** supports a user with or without a password, not OAuth or certificates.
 - **Missing assets are never purged**, and asset search checks every asset in turn.
 - **Lineage has gaps** wherever a pipeline does not report to Datyvia.

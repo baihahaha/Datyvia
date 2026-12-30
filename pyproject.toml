@@ -25,6 +25,7 @@ datyvia = "datyvia.cli:main"
 postgres = "datyvia.plugins.postgres:PostgresPlugin"
 astra = "datyvia.plugins.astra:AstraPlugin"
 s3 = "datyvia.plugins.s3:S3Plugin"
+trino = "datyvia.plugins.trino:TrinoPlugin"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-xdist>=3.6"]

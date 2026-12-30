@@ -64,7 +64,7 @@ To notice changes early, read `GET /v1/changes` from your last position.
 
 ## 4. Rules that are easy to miss
 
-- **Follow `next_cursor` until it is empty.** If `truncated` is true, more rows exist that you cannot page to. Treat the answer as incomplete.
+- **Follow `next_cursor` until it is empty.** If `truncated` is true, more rows exist that you cannot page to. Treat the answer as incomplete. Iceberg tables have pages only when you sort by a field and leave out nested fields.
 - **Ask what an asset supports.** `GET /v1/assets/{id}/capabilities` lists its filter operators and whether it can sort. Astra DB cannot sort, exclude values or compute profiles.
 - **Exact numbers are text.** `int64` and `decimal` values arrive as strings, because JSON numbers would lose digits.
 - **Empty values sort last**, in both directions.

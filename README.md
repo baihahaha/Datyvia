@@ -5,7 +5,7 @@ Datyvia helps applications, AI agents and ontology platforms find enterprise dat
 - **Data Catalog:** what data exists, what it looks like, who may use it, and where it came from.
 - **Data Connector:** reads data directly from each source through plug-ins.
 
-This is a first, read-only prototype with plug-ins for Postgres (including Neon), Astra DB and S3-compatible object stores. It is meant for local use, not production.
+This is a first, read-only prototype with plug-ins for Postgres (including Neon), Astra DB, S3-compatible object stores, and Iceberg tables through Trino. It is meant for local use, not production.
 
 - [Architecture](docs/architecture.md)
 - [Using Datyvia from another product](docs/consumer-guide.md)
@@ -50,6 +50,19 @@ uv run datyvia add-source files s3 \
 - Here, files in `docs/hr/` belong to that folder only. They cannot be listed or opened through the bucket, so you can mark the folder sensitive.
 - To change the folders later, use `uv run datyvia configure files --config scopes=...`. Grants and marks are kept.
 - Downloads are limited to 25 MB. Set `DATYVIA_MAX_DOWNLOAD_MB` to allow up to 100.
+
+## Add Iceberg tables
+
+Datyvia reads Iceberg tables through [Trino](https://trino.io). One source is one Trino catalog:
+
+```sh
+uv run datyvia add-source lake trino --config catalog=lake --secret url=env:TRINO_URL
+```
+
+- `TRINO_URL` holds the address with the user, such as `https://user:password@trino.example.com`. Use an account that can only read. A password needs `https`.
+- Add `--config schemas=sales,finance` to catalog only some schemas.
+- Results have pages only when you sort them. All pages then show the table as it was at the first one, even if it changes meanwhile.
+- Other Trino catalogs work too, but without pages, row counts and the check for replaced tables.
 
 ## Use it from an agent
 
@@ -107,6 +120,6 @@ uv run pytest -n 4           # local; see below for the servers it needs
 uv run pytest -m live -n 2   # read-only checks against the sources in .env
 ```
 
-The local tests start their own servers and skip what is not installed: Postgres needs its server binaries, and S3 needs [SeaweedFS](https://github.com/seaweedfs/seaweedfs/releases) as `weed` on the `PATH`, or its location in `DATYVIA_SEAWEEDFS`.
+The local tests start their own servers and skip what is not installed: Postgres needs its server binaries, Trino needs Docker and `docker pull trinodb/trino:484` (1.5 GB), and S3 needs [SeaweedFS](https://github.com/seaweedfs/seaweedfs/releases) as `weed` on the `PATH`, or its location in `DATYVIA_SEAWEEDFS`.
 
 GitHub runs the local tests for every pull request and every push to `main`. It never contacts a real source.

@@ -36,7 +36,7 @@ Section 11 lists the main architectural decisions with their alternatives. Techn
 | Governance | Owners, tags, sensitivity marks, asset-level permissions, access audit | Row and column permissions, dynamic masking |
 | Lineage | Asset-level, extracted from sources or reported by external systems | Column-level, automatic SQL parsing |
 | Data access | Read, search, retrieve, sample, profile, native query. List and download files | Mutation, subscription, cross-source queries |
-| Sources | Neon Postgres, Astra DB, S3-compatible object stores | Iceberg, watsonx.data, others |
+| Sources | Neon Postgres, Astra DB, S3-compatible object stores, Iceberg through Trino | watsonx.data, others |
 
 ### What Datyvia does not do
 
@@ -126,7 +126,7 @@ An asset has two identifiers:
 
 A path is a list of segments, so names containing dots or slashes are unambiguous.
 
-A plug-in can also supply a **native ID**, such as a Postgres OID or an Iceberg table UUID. After each scan, assets are matched in this order:
+A plug-in can also supply a **native ID**, such as a Postgres OID or the storage location of an Iceberg table. After each scan, assets are matched in this order:
 
 1. **Same locator:** it is the same asset. If the native ID changed, the asset was recreated, and its generation goes up.
 2. **New locator, but the native ID of an asset that has disappeared:** the asset was renamed. It keeps its asset ID.
@@ -563,7 +563,7 @@ Version 1 is complete after milestone 5. Governance comes before data access so 
 After version 1, the order is:
 
 1. **S3-compatible object stores**, to test files and very large asset counts. Built, and tested against SeaweedFS.
-2. **Iceberg with an open query engine**, such as Trino.
+2. **Iceberg with an open query engine.** Built, and tested against Trino.
 3. **watsonx.data**, over the same kind of Iceberg data.
 
 Iceberg is a table format, so querying it needs a catalog and an engine. Testing it with an open engine first shows that Datyvia does not depend on IBM products.
