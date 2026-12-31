@@ -159,3 +159,23 @@ def test_end_to_end(dsn, tmp_path, monkeypatch):
         assert {n["name"] for n in down["nodes"]} == {"orders", "vip", "vip_count"}
     finally:
         w.rt.close()
+
+
+def test_weaker_account_does_not_show_the_old_profile(dsn, tmp_path, monkeypatch):
+    monkeypatch.setenv("SHOP_DSN", dsn)
+    w = World(tmp_path, {"postgres": PostgresPlugin()})
+    try:
+        sid = w.call("POST", "/sources", status=201, json={"name": "pg", "plugin": "postgres", "secrets": {"dsn": "env:SHOP_DSN"}})["source_id"]
+        w.call("POST", f"/sources/{sid}/scan")
+        hidden = w.id("shop", "hidden", source="pg")
+        pid, token = w.principal("agent")
+        w.grant(pid, "READ", hidden)
+        w.call("POST", f"/assets/{hidden}/profile", token, json={})
+        before = w.call("GET", f"/assets/{hidden}", token)
+        assert "profile" in before["facets"]
+        monkeypatch.setenv("SHOP_DSN", dsn.replace("owner@", "reader@"))
+        w.call("POST", f"/sources/{sid}/scan")
+        after = w.call("GET", f"/assets/{hidden}", token)
+        assert after["generation"] == before["generation"] and "profile" not in after["facets"]
+    finally:
+        w.rt.close()

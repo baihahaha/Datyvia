@@ -4,12 +4,14 @@ import sqlite3
 import threading
 
 import pytest
+from fastapi.testclient import TestClient
 from conftest import World
 from memory_plugin import MemoryPlugin, MemorySession
 from memory_store import StorePlugin, StoreSession, scope
 from test_lifecycle import BOX, can_read, mark, rescan, reviewed, t, version
 
-from datyvia.api.app import changed_sources
+from datyvia.api import app as api
+from datyvia.api.app import changed_sources, create_app, run_due_scans
 from datyvia.core.errors import DatyviaError, InvalidRequest, SourceUnavailable
 from datyvia.core.models import Content, ItemRequest, Limits, ResultPage
 from datyvia.plugins.astra import AstraPlugin
@@ -212,7 +214,8 @@ def test_changed_secret(ctx):
     w.env.write_text("MEM_PASSWORD=again\n")  # noticed at once, although a session is open
     assert refused(w, a, token)
     w.env.write_text("")
-    w.call("POST", f"/assets/{a}/read", token, status=400, json={})
+    e = w.call("POST", f"/assets/{a}/read", token, status=503, json={})["error"]  # not the caller's mistake
+    assert e["code"] == "SOURCE_UNAVAILABLE" and e["details"] == {"reason": "secret_unavailable"}
     assert w.plugin.calls == calls
     w.env.write_text("MEM_PASSWORD=rotated\n")
     assert rows(w, a, token) == [["old", "old"]]
@@ -231,6 +234,118 @@ def test_scheduler_tries_each_change_once(ctx):
     assert changed_sources(w.rt, tried) == [sid]
     w.env.write_text("")
     assert changed_sources(w.rt, tried) == []
+
+
+def profile(w, a, token):
+    return w.call("GET", f"/assets/{a}", token)["facets"].get("profile", {}).get("rows")
+
+
+def test_profile_ends_with_its_connection(ctx):
+    """The new account may not be allowed to see what the old one could."""
+    w, sid, a, token = ctx
+    w.call("POST", f"/assets/{a}/profile", token, json={})
+    assert profile(w, a, token) == [["old", "old"]]
+    w.env.write_text("MEM_PASSWORD=weaker\n")
+    assert profile(w, a, token) is None
+    assert rescan(w, sid, t()) == []  # the same table, so no new version hides the profile
+    assert w.call("GET", f"/assets/{a}", token)["can_read"] and profile(w, a, token) is None
+    pid, newcomer = w.principal("newcomer")
+    w.grant(pid, "READ", a)
+    assert profile(w, a, newcomer) is None
+    w.call("POST", f"/assets/{a}/profile", token, json={})
+    assert profile(w, a, token) == [["old", "old"]]
+
+
+def test_profile_that_ends_after_a_new_scan_is_not_kept(ctx):
+    w, sid, a, token = ctx
+
+    def during():
+        w.plugin.during = None
+        w.env.write_text("MEM_PASSWORD=weaker\n")
+        rescan(w, sid, t())
+        w.call("POST", f"/assets/{a}/profile", token, json={})  # finishes first
+        w.rt.db.run("UPDATE profiles SET profiled_at='newer'")
+    w.plugin.during = during
+    w.call("POST", f"/assets/{a}/profile", token, json={})
+    assert w.plugin.during is None
+    assert w.call("GET", f"/assets/{a}", token)["facets"]["profile"]["profiled_at"] == "newer"
+
+
+def test_profile_is_hidden_once_the_asset_does_not_support_it(ctx, monkeypatch):
+    """As when the same source account loses its permission on a table."""
+    w, sid, a, token = ctx
+    w.call("POST", f"/assets/{a}/profile", token, json={})
+    assert profile(w, a, token)
+    monkeypatch.setattr(w.plugin, "capabilities", lambda asset: {})
+    assert profile(w, a, token) is None
+
+
+def test_profile_from_before_is_never_shown(ctx):
+    """An older catalog does not know which account made it."""
+    w, _, a, token = ctx
+    w.call("POST", f"/assets/{a}/profile", token, json={})
+    w.rt.db.run("UPDATE profiles SET connection=NULL")
+    assert profile(w, a, token) is None
+
+
+@pytest.mark.parametrize("broken", ["encoding", "no access"])
+def test_unreadable_secrets_file(ctx, monkeypatch, caplog, broken):
+    w, sid, a, token = ctx
+    good = w.env.read_bytes()
+    monkeypatch.setenv("OTHER_PASSWORD", "x")  # does not come from the file
+    other = w.call("POST", "/sources", status=201, json={
+        "name": "other", "plugin": "memory", "secrets": {"password": "env:OTHER_PASSWORD"}})["source_id"]
+    if broken == "encoding":
+        w.env.write_bytes(good + b"X=hunter3\xff\n")
+    else:
+        w.env.chmod(0)
+    asset = w.call("GET", f"/assets/{a}", token)
+    assert asset["facets"]["schema"] and not asset["source_ready"] and not asset["can_read"]
+    assert {s["id"]: s["ready"] for s in w.call("GET", "/sources")} == {sid: False, other: False}
+    r = w.http.post(f"/v1/assets/{a}/read", headers={"Authorization": f"Bearer {token}"}, json={})
+    assert r.status_code == 503 and r.json()["error"]["details"] == {"reason": "secret_unavailable"}
+    assert "hunter" not in r.text
+
+    w.rt.db.run("UPDATE sources SET last_scan_at=NULL")  # both are due
+    run_due_scans(w.rt, {})
+    after = {s["id"]: s for s in w.call("GET", "/sources")}
+    assert after[other]["ready"] and after[other]["last_scan_status"] == "ok"
+    assert after[sid]["last_scan_error"].startswith("SOURCE_UNAVAILABLE") and "hunter" not in str(after) + caplog.text
+    w.env.chmod(0o600)
+    w.env.write_bytes(good)
+    assert rows(w, a, token) == [["old", "old"]]
+
+
+def test_plugin_that_fails_on_a_secret_does_not_block_others(ctx, monkeypatch):
+    w, sid, a, token = ctx
+
+    def target(config, secrets):
+        raise ValueError(secrets["password"])
+    monkeypatch.setattr(w.plugin, "target", target)
+    assert not w.call("GET", f"/assets/{a}", token)["source_ready"] and changed_sources(w.rt, {}) == []
+    e = w.call("POST", f"/assets/{a}/read", token, status=502, json={})["error"]
+    assert e["message"] == "the memory plug-in failed: ValueError"
+
+
+def test_scheduler_survives_an_unexpected_failure(ctx, monkeypatch):
+    w, *_ = ctx
+    calls, again = [], threading.Event()
+
+    def failing(rt, tried):
+        calls.append(1)
+        if len(calls) > 1:
+            again.set()
+        raise RuntimeError("unexpected")
+
+    class Fast(threading.Event):
+        def wait(self, timeout=None):
+            return super().wait(0.01 if timeout == 60 else timeout)
+    monkeypatch.setattr(api, "run_due_scans", failing)
+    with monkeypatch.context() as m:
+        m.setattr(api.threading, "Event", Fast)
+        application = create_app(w.rt)
+    with TestClient(application):
+        assert again.wait(5)
 
 
 def test_running_request_keeps_its_connection(ctx):

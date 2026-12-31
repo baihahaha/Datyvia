@@ -7,7 +7,8 @@ from datyvia.core.models import (AssetDescriptor, DiscoveryPage, LineagePair, Op
                                  ResultPage)
 from datyvia.core.plugin import Manifest, Plugin, Session
 
-CAPS = {"read": OperationCapability(filter_operators=["eq"], pagination=True), "sample": OperationCapability()}
+CAPS = {"read": OperationCapability(filter_operators=["eq"], pagination=True), "sample": OperationCapability(),
+        "profile": OperationCapability()}
 
 
 class MemoryTable(AssetDescriptor):
@@ -71,4 +72,10 @@ class MemorySession(Session):
         page = self.read(asset, type("R", (), {"conditions": lambda s: [], "fields": req.fields, "cursor": None,
                                                "limit": req.limit})(), limits)
         page.next_cursor, page.notes = None, {"method": "first rows"}
+        return page
+
+    def profile(self, asset, req, limits):
+        """The smallest value of each field."""
+        page = self.sample(asset, type("R", (), {"fields": req.fields, "limit": 1000})(), limits)
+        page.rows, page.notes = [[min(column) for column in zip(*page.rows)]], {}
         return page

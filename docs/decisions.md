@@ -81,6 +81,8 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | B36 | After a source's settings or secrets change, nothing is read until a scan succeeds | Old permissions would otherwise apply to data nobody has cataloged. Secrets are read again for every request, so this also holds for a running server. The cost is a short pause, also after a new password. The server scans by itself within about a minute, unless the source is scanned by hand only |
 | B37 | A source that leads to another place has all its assets replaced | A copied database has the same names and native IDs. Ordinary assets keep their grants, and sensitive ones wait for approval, as in B9 |
 | B38 | An approval names the review it answers | A view can switch to other sensitive data without a new version, and an old approval would have covered it |
+| B39 | A stored profile belongs to the settings and secrets that made it | Another source account may not be allowed to see its values. After a new password, profiles must be computed again |
+| B40 | A secret that is missing or cannot be read is reported as `SOURCE_UNAVAILABLE`, with the reason `secret_unavailable` | The caller's request was fine, and an administrator must act. Metadata stays visible, and other sources are still scanned |
 
 ## Open questions
 

@@ -117,11 +117,19 @@ def changed_sources(rt: Runtime, tried: dict[str, str]) -> list[str]:
         try:
             current = rt.connector.connections.identify(source).connection
         except DatyviaError:
-            continue  # a secret is missing; a scan would only fail too
+            continue  # a secret cannot be read; a scan would only fail too
         if current != source.connection and tried.get(source.id) != current:
             tried[source.id] = current
             found.append(source.id)
     return found
+
+
+def run_due_scans(rt: Runtime, tried: dict[str, str]) -> None:
+    for source_id in dict.fromkeys([*rt.catalog.due_sources(), *changed_sources(rt, tried)]):
+        try:
+            rt.catalog.scan(source_id, rt.connector)
+        except Exception as e:  # one bad source must not stop the others
+            log.warning("scheduled scan of %s failed: %s", source_id, type(e).__name__)
 
 
 def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAPI:
@@ -130,19 +138,18 @@ def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAP
     mcp = McpEndpoint(rt)
     stop = threading.Event()
 
-    def run_due_scans() -> None:
+    def schedule() -> None:
         tried: dict[str, str] = {}
         while not stop.wait(60):
-            for source_id in dict.fromkeys([*catalog.due_sources(), *changed_sources(rt, tried)]):
-                try:
-                    catalog.scan(source_id, connector)
-                except Exception as e:  # one bad source must not stop the others
-                    log.warning("scheduled scan of %s failed: %s", source_id, type(e).__name__)
+            try:
+                run_due_scans(rt, tried)
+            except Exception as e:  # nothing would start this thread again
+                log.warning("the scheduled scans failed: %s", type(e).__name__)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         if scheduler:
-            threading.Thread(target=run_due_scans, daemon=True).start()
+            threading.Thread(target=schedule, daemon=True).start()
         async with mcp.lifespan():
             yield
         stop.set()

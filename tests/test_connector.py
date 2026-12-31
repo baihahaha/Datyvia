@@ -29,7 +29,7 @@ def test_core_names_no_source():
 
 def test_capabilities_cannot_exceed_manifest(world, agent):
     ops = world.call("GET", f"/assets/{agent[1]}/capabilities", agent[0])["operations"]
-    assert set(ops) == {"read", "sample"}
+    assert set(ops) == {"read", "sample", "profile"}
 
 
 def test_paging_and_cursor_is_bound(world, agent):

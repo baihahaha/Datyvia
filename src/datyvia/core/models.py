@@ -61,6 +61,8 @@ class ResolvedAsset(AssetDescriptor):
     # what it actually read, if the source allows it, and raise StaleMetadata on
     # a mismatch. Otherwise a replacement stays readable until the next scan.
     verify_identity: bool = False
+    # Identifies the settings and secrets of the last applied scan. For the Catalog, not for plug-ins.
+    connection: str | None = None
     # Key prefixes inside this asset that other assets govern. Their items must
     # not be listed or opened through this one.
     reserved: list[str] = Field(default_factory=list)

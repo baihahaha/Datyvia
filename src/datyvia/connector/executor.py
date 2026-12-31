@@ -56,8 +56,14 @@ class ConnectionManager:
         def digest(*parts: Any) -> str:
             text = json.dumps([source.plugin, *parts], sort_keys=True)
             return hmac.new(self._key, text.encode(), "sha256").hexdigest()
-        return Origin(digest("connection", source.config, values),
-                      digest("target", self._registry.get(source.plugin).target(source.config, values)))
+        plugin = self._registry.get(source.plugin)
+        try:
+            target = plugin.target(source.config, values)
+        except DatyviaError:
+            raise
+        except Exception as e:  # the message could hold a secret
+            raise SourceError(f"the {source.plugin} plug-in failed: {type(e).__name__}") from None
+        return Origin(digest("connection", source.config, values), digest("target", target))
 
     def identify(self, source: SourceRef) -> Origin:
         """What a connection made now would use. Does not contact the source."""
@@ -197,6 +203,9 @@ class Connector:
     def capabilities(self, caller: Caller, asset_id: str) -> Capabilities:
         source, asset = self._catalog.resolve_and_authorize(caller, "BROWSE", asset_id)
         return self._capabilities(source, asset)
+
+    def can_profile(self, source: SourceRef, asset: ResolvedAsset) -> bool:
+        return "profile" in self._capabilities(source, asset)
 
     # --- data operations ---
 

@@ -72,7 +72,7 @@ function markCurrent() { for (const b of $('list').children) b.setAttribute('ari
 
 function sources() {
   current = null; markCurrent();
-  fill($('main'), async () => { const rows = await api('/sources'); return [el('h2', { textContent: 'Sources' }), rows.length ? table(['Name', 'Plug-in', 'Assets', 'Last scan', 'Status', ''], rows.map(s => { const out = el('span'); return [s.name, s.plugin, s.assets, s.last_scan_at && new Date(s.last_scan_at).toLocaleString(), s.last_scan_error || s.last_scan_status, el('span', {}, me.is_admin ? button('Scan now', async e => { e.target.disabled = true; try { await api(`/sources/${s.id}/scan`, 'POST'); await list(); sources(); } catch (x) { out.replaceChildren(fail(x)); e.target.disabled = false; } }) : null, out)]; })) : el('p', { textContent: 'No sources are visible to you.' })]; });
+  fill($('main'), async () => { const rows = await api('/sources'); return [el('h2', { textContent: 'Sources' }), rows.length ? table(['Name', 'Plug-in', 'Assets', 'Last scan', 'Status', ''], rows.map(s => { const out = el('span'); return [s.name, s.plugin, s.assets, s.last_scan_at && new Date(s.last_scan_at).toLocaleString(), s.last_scan_error || (s.ready ? s.last_scan_status : s.last_scan_at ? 'Needs a scan: its settings or secrets changed or cannot be read' : 'Not scanned yet'), el('span', {}, me.is_admin ? button('Scan now', async e => { e.target.disabled = true; try { await api(`/sources/${s.id}/scan`, 'POST'); await list(); sources(); } catch (x) { out.replaceChildren(fail(x)); e.target.disabled = false; } }) : null, out)]; })) : el('p', { textContent: 'No sources are visible to you.' })]; });
 }
 function audit() {
   current = null; markCurrent();
@@ -91,7 +91,7 @@ async function open(id, tab = 'Schema') {
 }
 function notice(a) {
   if (a.status !== 'active') return el('p', { className: 'error', textContent: 'The last scan did not find this asset in the source, so its data cannot be read.' });
-  if (!a.source_ready) return el('p', { className: 'error', textContent: 'The settings or secrets of this source changed. Its data cannot be read until a scan with them succeeds.' });
+  if (!a.source_ready) return el('p', { className: 'error', textContent: 'The settings or secrets of this source changed or cannot be read. Its data is not available until a scan with them succeeds.' });
   if (a.paused_by.length && !a.review_required.length) return el('p', { className: 'error', textContent: 'Reading is paused because this asset draws on sensitive data that changed. Approve that asset first: ' }, ...a.paused_by.map(id => button('Open it', () => open(id))));
   if (!a.review_required.length) return null;
   const out = el('div');

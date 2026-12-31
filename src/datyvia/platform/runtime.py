@@ -24,7 +24,8 @@ class Runtime:
         self.identity = Identity(self.db)
         self.audit = Audit(self.db)
         # Called later, when the Connector exists. The Catalog cannot see secrets itself.
-        self.catalog = Catalog(self.db, lambda source: self.connector.connections.is_ready(source))
+        self.catalog = Catalog(self.db, lambda source: self.connector.connections.is_ready(source),
+                               lambda source, asset: self.connector.can_profile(source, asset))
         self.connector = Connector(self.catalog, registry or PluginRegistry(), SecretStore(env_file), self.audit,
                                    _signing_key(home / "signing.key"), limits, record_query_text)
 

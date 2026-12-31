@@ -7,7 +7,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-from ..core.errors import InvalidRequest
+from ..core.errors import InvalidRequest, SourceUnavailable
 
 
 class SecretStore:
@@ -24,8 +24,16 @@ class SecretStore:
         self.validate(ref)
         name = ref[4:]
         value = os.environ.get(name)
-        if value is None and self._env_file and self._env_file.exists():
-            value = dotenv_values(self._env_file, interpolate=False).get(name)
+        if value is None and self._env_file:
+            try:
+                value = dotenv_values(self._env_file, interpolate=False).get(name)
+            except (OSError, ValueError):  # no access, or not UTF-8. The cause could show what the file holds.
+                raise _unavailable("the file with the secrets cannot be read") from None
         if not value:
-            raise InvalidRequest(f"secret {ref} is not set")
+            raise _unavailable(f"secret {ref} is not set")
         return value
+
+
+def _unavailable(message: str) -> SourceUnavailable:
+    """An administrator must repair this. The caller's request was fine."""
+    return SourceUnavailable(message, details={"reason": "secret_unavailable"})

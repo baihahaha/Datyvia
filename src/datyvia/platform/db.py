@@ -87,6 +87,10 @@ MIGRATIONS = [
         "ALTER TABLE assets ADD COLUMN review_id TEXT",
         "UPDATE assets SET review_id='rev_' || lower(hex(randomblob(6))) WHERE review IS NOT NULL",
     ],
+    [
+        # Which connection a profile was made through. NULL means unknown, so it is never shown.
+        "ALTER TABLE profiles ADD COLUMN connection TEXT",
+    ],
 ]
 
 

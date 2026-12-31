@@ -36,10 +36,13 @@ class DiscoveryPort(Protocol):
 
 
 class Catalog:
-    def __init__(self, db: Database, is_ready: Callable[[SourceRef], bool]):
-        """`is_ready` tells whether a source was scanned with its present settings and secrets."""
+    def __init__(self, db: Database, is_ready: Callable[[SourceRef], bool],
+                 can_profile: Callable[[SourceRef, ResolvedAsset], bool]):
+        """`is_ready` tells whether a source was scanned with its present settings and
+        secrets, `can_profile` whether an asset supports profiles."""
         self._db = db
         self._is_ready = is_ready
+        self._can_profile = can_profile
         self.governance = Governance(db)
         self.lineage = Lineage(db, self.governance)
 
@@ -52,11 +55,13 @@ class Catalog:
             self.governance.require(caller, privilege, asset_id)
             row = self._db.one("SELECT * FROM assets WHERE id=?", asset_id)
             source = self.source_ref(row["source_id"])
-            sensitive = self.governance.is_sensitive(asset_id)
-            reserved = self._reserved(row)
-        return source, ResolvedAsset(
-            asset_id=asset_id, status=row["status"], generation=row["generation"],
-            schema_version=row["schema_version"], verify_identity=sensitive, reserved=reserved,
+            return source, self._resolved(source, row)
+
+    def _resolved(self, source: SourceRef, row: Any) -> ResolvedAsset:
+        return ResolvedAsset(
+            asset_id=row["id"], status=row["status"], generation=row["generation"],
+            schema_version=row["schema_version"], verify_identity=self.governance.is_sensitive(row["id"]),
+            connection=source.connection, reserved=self._reserved(row),
             kind=row["kind"], path=json.loads(row["path"]), native_id=row["native_id"],
             facets=json.loads(row["facets"]), native_properties=json.loads(row["native_properties"]))
 
@@ -180,7 +185,8 @@ class Catalog:
                            " WHERE a.id=?", asset_id)
         if not row:
             raise NotFound(f"{asset_id} was not found")
-        ready = self._is_ready(self.source_ref(row["source_id"]))
+        source = self.source_ref(row["source_id"])
+        ready = self._is_ready(source)
         result = {**self._public(row), "native_id": row["native_id"], "facets": json.loads(row["facets"]),
                   "native_properties": json.loads(row["native_properties"]),
                   "treated_as_sensitive": self.governance.is_sensitive(asset_id),
@@ -193,11 +199,12 @@ class Catalog:
                   "source_ready": ready,
                   "can_read": ready and row["status"] == "active" and self.governance.allows(caller, "READ", asset_id),
                   "can_manage": self.governance.allows(caller, "MANAGE", asset_id)}
-        # A profile holds real values, so it needs READ like the data itself.
+        # A profile holds real values, so it needs READ like the data itself. The source
+        # account must also be the one that made it, and still be able to make it.
         if result["can_read"]:
-            p = self._db.one("SELECT * FROM profiles WHERE asset_id=? AND generation=? AND schema_version=?",
-                             asset_id, row["generation"], row["schema_version"])
-            if p:
+            p = self._db.one("SELECT * FROM profiles WHERE asset_id=? AND generation=? AND schema_version=?"
+                             " AND connection=?", asset_id, row["generation"], row["schema_version"], source.connection)
+            if p and self._can_profile(source, self._resolved(source, row)):
                 result["facets"]["profile"] = {**json.loads(p["result"]), "profiled_at": p["profiled_at"]}
         return result
 
@@ -257,9 +264,11 @@ class Catalog:
         return {"changes": visible, "position": rows[-1]["seq"] if rows else after}
 
     def save_profile(self, asset: ResolvedAsset, result: dict[str, Any]) -> None:
-        """Kept with the version it describes, so it disappears once that changes.
-        A slow run for an older version is dropped instead of replacing a newer one."""
-        self._db.run("INSERT OR REPLACE INTO profiles (asset_id,result,profiled_at,generation,schema_version)"
-                     " SELECT id,?,?,generation,schema_version FROM assets"
-                     " WHERE id=? AND generation=? AND schema_version=?", json.dumps(result), now(),
-                     asset.asset_id, asset.generation, asset.schema_version)
+        """Kept with the version and connection it came from, so it disappears once either
+        changes. A slow run for older ones is dropped instead of replacing a newer one."""
+        self._db.run("INSERT OR REPLACE INTO profiles (asset_id,result,profiled_at,generation,schema_version,connection)"
+                     " SELECT a.id,?,?,a.generation,a.schema_version,s.connection"
+                     " FROM assets a JOIN sources s ON s.id=a.source_id"
+                     " WHERE a.id=? AND a.generation=? AND a.schema_version=? AND s.connection=?",
+                     json.dumps(result), now(), asset.asset_id, asset.generation, asset.schema_version,
+                     asset.connection)

@@ -302,7 +302,7 @@ Grants connect a user, group or service to a privilege on a source, container or
 - **Views wait for their tables.** While a changed sensitive asset awaits approval, every view that draws on it is paused too, directly or through other views. Approving the asset resumes them all. A view that starts drawing on other sensitive data needs its own approval. Only extracted lineage counts, because reported lineage describes copies made in the past.
 - **A scan never removes protection.** If a rename, a move or a new view definition would make a sensitive asset ordinary, it is marked sensitive itself, and only a person can clear the mark. This also covers a table that is renamed away while a new one takes its place.
 - **Administrators need `READ` too.** They can browse and manage everything, but reading data takes an explicit grant.
-- **Profiles need `READ`.** Minimums, maximums and frequent values are real data.
+- **Profiles need `READ`.** Minimums, maximums and frequent values are real data. A stored profile is shown only while the source is read with the settings and secrets that made it, and only if the asset still supports profiles.
 - **Search results are filtered.** Callers do not see assets they cannot browse, including in result counts and lineage graphs.
 
 **Native queries are the main governance gap.** Datyvia cannot reliably tell which tables a SQL statement touches, because views and functions hide them. `NATIVE_QUERY` therefore gives a caller everything the connection's account can read, including sensitive assets. It should be granted rarely, and most consumers should use the portable read operation.
@@ -417,7 +417,7 @@ sequenceDiagram
 | `PERMISSION_DENIED` | The caller can browse the asset but not do this | No |
 | `UNSUPPORTED_CAPABILITY` | The asset cannot do this | No |
 | `STALE_METADATA` | The source no longer matches the Catalog | After a rescan |
-| `SOURCE_UNAVAILABLE` | The source is down, suspended or waking up | Yes, with delay |
+| `SOURCE_UNAVAILABLE` | The source is down, suspended or waking up. With the reason `secret_unavailable`, an administrator must repair its secret first | Yes, with delay |
 | `LIMIT_EXCEEDED` | A Datyvia or source limit was reached | Depends on the limit |
 | `TIMEOUT` | The operation took too long | Yes, for reads |
 | `SOURCE_DENIED` | Datyvia allowed the request, but the source account may not do it | No |

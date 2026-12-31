@@ -71,6 +71,7 @@ To notice changes early, read `GET /v1/changes` from your last position.
 - **Exact numbers are text.** `int64` and `decimal` values arrive as strings, because JSON numbers would lose digits.
 - **Empty values sort last**, in both directions.
 - **Text order depends on the source.** Do not assume that two sources order text the same way.
+- **`SOURCE_UNAVAILABLE` with the reason `secret_unavailable` is not your mistake.** An administrator must repair the source's secret, so do not retry quickly.
 - **`BROWSE` shows metadata only.** Reading data, samples and profiles needs `READ`.
 
 ## 5. Files
