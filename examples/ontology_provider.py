@@ -98,6 +98,9 @@ def _differences(old: dict[str, Any], new: dict[str, Any], used: list[str]) -> l
     # Without its key, a table can hold the same object twice, whichever fields are used.
     if sorted(keys.get("primary_key", [])) != sorted(new_keys.get("primary_key", [])):
         problems.append("the primary key changed")
+    for fields in keys.get("unique", []):
+        if set(fields) & set(used) and sorted(fields) not in [sorted(f) for f in new_keys.get("unique", [])]:
+            problems.append(f"{', '.join(fields)} may no longer be unique")
     if _links(keys, used) != _links(new_keys, used):
         problems.append("the links to other assets changed")
     return problems

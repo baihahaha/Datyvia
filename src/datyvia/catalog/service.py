@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -35,8 +36,10 @@ class DiscoveryPort(Protocol):
 
 
 class Catalog:
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, is_ready: Callable[[SourceRef], bool]):
+        """`is_ready` tells whether a source was scanned with its present settings and secrets."""
         self._db = db
+        self._is_ready = is_ready
         self.governance = Governance(db)
         self.lineage = Lineage(db, self.governance)
 
@@ -127,25 +130,24 @@ class Catalog:
             "SELECT id,name,plugin,scan_interval_hours,last_scan_at,last_scan_status,last_scan_error,"
             "(SELECT count(*) FROM assets a WHERE a.source_id=s.id AND a.status='active') AS assets"
             " FROM sources s ORDER BY name")
-        return [dict(r) for r in rows if self.governance.allows(caller, "BROWSE", r["id"])]
+        return [{**dict(r), "ready": self._is_ready(self.source_ref(r["id"]))} for r in rows
+                if self.governance.allows(caller, "BROWSE", r["id"])]
 
     def scan(self, source_id: str, connector: DiscoveryPort) -> dict[str, int]:
-        source = self.source_ref(source_id)
-        number = self._db.one("UPDATE sources SET scans_started=scans_started+1 WHERE id=?"
-                              " RETURNING scans_started", source_id)["scans_started"]
+        # Together, so a scan with older settings cannot get a later number than one with newer settings.
+        with self._db.transaction():
+            source = self.source_ref(source_id)
+            number = self._db.one("UPDATE sources SET scans_started=scans_started+1 WHERE id=?"
+                                  " RETURNING scans_started", source_id)["scans_started"]
         try:
             found, lineage, origin = connector.discover(source)
         except DatyviaError as e:
             # Nothing is applied, so a failed scan can never remove assets.
             self._db.run("UPDATE sources SET last_scan_at=?,last_scan_status='failed',last_scan_error=?"
-                         " WHERE id=? AND scan_applied<?", now(), f"{e.code}: {e.message}", source_id, number)
+                         " WHERE id=? AND scan_applied<? AND config=?",
+                         now(), f"{e.code}: {e.message}", source_id, number, json.dumps(source.config))
             raise
-        result = apply_scan(self._db, self.governance, source_id, number, found, lineage, origin)
-        if "superseded" in result:
-            return result
-        self._db.run("UPDATE sources SET last_scan_at=?,last_scan_status='ok',last_scan_error=NULL WHERE id=?",
-                     now(), source_id)
-        return result
+        return apply_scan(self._db, self.governance, source, number, found, lineage, origin)
 
     def scheduled_sources(self) -> list[SourceRef]:
         rows = self._db.all("SELECT id FROM sources WHERE scan_interval_hours IS NOT NULL")
@@ -178,6 +180,7 @@ class Catalog:
                            " WHERE a.id=?", asset_id)
         if not row:
             raise NotFound(f"{asset_id} was not found")
+        ready = self._is_ready(self.source_ref(row["source_id"]))
         result = {**self._public(row), "native_id": row["native_id"], "facets": json.loads(row["facets"]),
                   "native_properties": json.loads(row["native_properties"]),
                   "treated_as_sensitive": self.governance.is_sensitive(asset_id),
@@ -186,7 +189,9 @@ class Catalog:
                   # Only the ones this caller may know about. `can_read` covers the rest.
                   "paused_by": [i for i in self.governance.upstream_reviews(asset_id)
                                 if self.governance.allows(caller, "BROWSE", i)],
-                  "can_read": row["status"] == "active" and self.governance.allows(caller, "READ", asset_id),
+                  # False while the source waits for a scan with its present settings and secrets.
+                  "source_ready": ready,
+                  "can_read": ready and row["status"] == "active" and self.governance.allows(caller, "READ", asset_id),
                   "can_manage": self.governance.allows(caller, "MANAGE", asset_id)}
         # A profile holds real values, so it needs READ like the data itself.
         if result["can_read"]:

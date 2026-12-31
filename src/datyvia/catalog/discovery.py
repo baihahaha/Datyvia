@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import secrets
 from collections import Counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..core.errors import NotFound
 from ..core.models import AssetDescriptor, LineagePair, Origin
 from ..platform.db import Database, now
 from .governance import Governance
+
+if TYPE_CHECKING:
+    from .service import SourceRef
 
 
 def _dump(value: Any) -> str:
@@ -57,11 +60,11 @@ def _upstreams(db: Database, source_id: str) -> dict[str, set[str]]:
     return result
 
 
-def apply_scan(db: Database, governance: Governance, source_id: str, scan_number: int,
+def apply_scan(db: Database, governance: Governance, scanned: SourceRef, scan_number: int,
                found: list[AssetDescriptor], lineage: list[LineagePair], origin: Origin) -> dict[str, int]:
     """Record a complete scan. Callers must never pass a partial one."""
     counts: Counter[str] = Counter()
-    at = now()
+    at, source_id = now(), scanned.id
 
     def event(asset_id: str, type_: str, **detail: Any) -> None:
         counts[type_] += 1
@@ -69,15 +72,17 @@ def apply_scan(db: Database, governance: Governance, source_id: str, scan_number
                at, asset_id, source_id, type_, _dump(detail))
 
     with db.transaction():
-        source = db.one("SELECT scan_applied, target FROM sources WHERE id=?", source_id)
+        source = db.one("SELECT scan_applied, target, config FROM sources WHERE id=?", source_id)
         if not source:
             raise NotFound("the source was removed during the scan")
         if source["scan_applied"] > scan_number:
             return {"superseded": 1}  # a scan that started later already finished
+        if json.loads(source["config"]) != scanned.config:
+            return {"superseded": 1}  # this describes what the old settings led to
         # In another place, equal names and native IDs prove nothing.
         moved = source["target"] not in (None, origin.target)
-        db.run("UPDATE sources SET scan_applied=?,connection=?,target=? WHERE id=?",
-               scan_number, origin.connection, origin.target, source_id)
+        db.run("UPDATE sources SET scan_applied=?,connection=?,target=?,last_scan_at=?,last_scan_status='ok',"
+               "last_scan_error=NULL WHERE id=?", scan_number, origin.connection, origin.target, at, source_id)
         reasons: dict[str, list[str]] = {}
         existing = [dict(r) for r in db.all("SELECT * FROM assets WHERE source_id=?", source_id)]
         by_path = {r["path"]: r for r in existing}

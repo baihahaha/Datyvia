@@ -133,7 +133,7 @@ def create_app(runtime: Runtime | None = None, scheduler: bool = True) -> FastAP
     def run_due_scans() -> None:
         tried: dict[str, str] = {}
         while not stop.wait(60):
-            for source_id in [*catalog.due_sources(), *changed_sources(rt, tried)]:
+            for source_id in dict.fromkeys([*catalog.due_sources(), *changed_sources(rt, tried)]):
                 try:
                     catalog.scan(source_id, connector)
                 except Exception as e:  # one bad source must not stop the others

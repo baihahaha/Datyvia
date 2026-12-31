@@ -1,6 +1,6 @@
 # Datyvia Decisions and Open Questions
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 This file records what was decided for the first prototype, and what is still open. The design itself is in [architecture.md](architecture.md), and decisions D1 to D10 are explained in its section 11.
 
@@ -60,7 +60,7 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | B16 | A scan can add sensitivity but never remove it | Renaming a table away or redefining a view would otherwise expose its data. The cost is that an owner must sometimes clear a mark by hand |
 | B17 | Every read of a sensitive Postgres table checks that it is still the cataloged one | Scans run daily, so a replacement could otherwise be read for hours. The cost is one small extra query |
 | B18 | Plug-ins cannot add their own facets for now | Nothing could check what they expose, and no plug-in needs one |
-| B19 | `can_read` means the caller can read the asset right now | It is false for missing and paused assets, and their stored profile is hidden |
+| B19 | `can_read` means the caller can read the asset right now | It is false for missing and paused assets and for sources that need a scan (`source_ready` is false), and their stored profile is hidden |
 | B20 | Data requests can name the asset version they expect | A saved mapping must not read data that now means something else. It is optional, so exploring stays simple |
 | B21 | A changed comment is not a new schema version | It would end every saved reference for no reason |
 | B22 | Empty values sort last in both directions | Sources differ, so consumers need one rule |
@@ -78,7 +78,7 @@ The product owner asked for the prototype to go ahead on recommended defaults. E
 | B34 | A Trino view is not readable if Trino does not tell what it reads | It could show sensitive data, and nobody would know |
 | B35 | A table that Trino cannot describe fails the scan | Recording it without fields would look like a real change. The `schemas` setting can leave it out |
 
-| B36 | After a source's settings or secrets change, nothing is read until a scan succeeds | Old permissions would otherwise apply to data nobody has cataloged. The cost is a short pause, also after a new password. The server scans by itself within about a minute, unless the source is scanned by hand only |
+| B36 | After a source's settings or secrets change, nothing is read until a scan succeeds | Old permissions would otherwise apply to data nobody has cataloged. Secrets are read again for every request, so this also holds for a running server. The cost is a short pause, also after a new password. The server scans by itself within about a minute, unless the source is scanned by hand only |
 | B37 | A source that leads to another place has all its assets replaced | A copied database has the same names and native IDs. Ordinary assets keep their grants, and sensitive ones wait for approval, as in B9 |
 | B38 | An approval names the review it answers | A view can switch to other sensitive data without a new version, and an old approval would have covered it |
 

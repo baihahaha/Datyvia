@@ -6,11 +6,12 @@ import threading
 import pytest
 from conftest import World
 from memory_plugin import MemoryPlugin, MemorySession
+from memory_store import StorePlugin, StoreSession, scope
 from test_lifecycle import BOX, can_read, mark, rescan, reviewed, t, version
 
 from datyvia.api.app import changed_sources
-from datyvia.core.errors import InvalidRequest
-from datyvia.core.models import ResultPage
+from datyvia.core.errors import DatyviaError, InvalidRequest, SourceUnavailable
+from datyvia.core.models import Content, ItemRequest, Limits, ResultPage
 from datyvia.plugins.astra import AstraPlugin
 from datyvia.plugins.postgres import PostgresPlugin
 from datyvia.plugins.s3 import S3Plugin
@@ -146,8 +147,58 @@ def test_scan_from_before_the_change_does_not_count(ctx):
             found = real.discover(source)
             configure(w, sid, place="new")  # while the scan is running
             return found
-    w.rt.catalog.scan(sid, Slow())
-    assert refused(w, a, token)
+    w.plugin.assets = [BOX, t("b")]
+    before = w.call("GET", "/sources")[0]
+    assert w.rt.catalog.scan(sid, Slow()) == {"superseded": 1}
+    assert refused(w, a, token) and w.call("GET", f"/assets/{a}")["status"] == "active"  # nothing was recorded
+    assert w.call("GET", "/sources")[0] == {**before, "ready": False}
+
+
+def test_failure_from_before_the_change_is_not_reported(ctx):
+    w, sid, a, token = ctx
+
+    class Slow:
+        def discover(self, source):
+            configure(w, sid, view="other")
+            raise SourceUnavailable("asleep")
+    with pytest.raises(SourceUnavailable):
+        w.rt.catalog.scan(sid, Slow())
+    assert w.call("GET", "/sources")[0]["last_scan_status"] == "ok"
+
+
+def test_settings_and_scan_number_are_taken_together(ctx, monkeypatch):
+    """New settings and their scan arrive just as an older scan has read the old settings."""
+    w, sid, a, token = ctx
+    catalog, real, threads = w.rt.catalog, w.rt.catalog.source_ref, []
+
+    def newer():
+        configure(w, sid, place="new")
+        catalog.scan(sid, w.rt.connector)
+
+    def interleaved(source_id):
+        found = real(source_id)
+        if not threads:
+            threads.append(threading.Thread(target=newer))
+            threads[0].start()
+            threads[0].join(0.3)  # long enough to finish, unless it has to wait
+        return found
+    monkeypatch.setattr(catalog, "source_ref", interleaved)
+    catalog.scan(sid, w.rt.connector)
+    threads[0].join(5)
+    assert version(w, a)["generation"] == 2  # replaced once, not there and back
+    assert rows(w, a, token) == [["new", "new"]]
+
+
+def test_can_read_follows_the_source(ctx):
+    w, sid, a, token = ctx
+    look = lambda: [w.call("GET", f"/assets/{a}", token)[k] for k in ("can_read", "source_ready")]
+    assert look() == [True, True]
+    configure(w, sid, view="other")
+    assert look() == [False, False] and not w.call("GET", "/sources")[0]["ready"]
+    rescan(w, sid, t())
+    assert look() == [True, True] and w.call("GET", "/sources")[0]["ready"]
+    w.env.write_text("")
+    assert look() == [False, False]
 
 
 def test_changed_secret(ctx):
@@ -157,9 +208,14 @@ def test_changed_secret(ctx):
     rescan(w, sid, t())  # a scan reads it again, without a restart
     assert w.plugin.opened[-1] == ("old", "rotated") and version(w, a)["generation"] == 1
     assert rows(w, a, token) == [["old", "old"]]
-    w.env.write_text("MEM_PASSWORD=again\n")
-    w.rt.connector.connections.close()  # like a restart
+    calls = w.plugin.calls
+    w.env.write_text("MEM_PASSWORD=again\n")  # noticed at once, although a session is open
     assert refused(w, a, token)
+    w.env.write_text("")
+    w.call("POST", f"/assets/{a}/read", token, status=400, json={})
+    assert w.plugin.calls == calls
+    w.env.write_text("MEM_PASSWORD=rotated\n")
+    assert rows(w, a, token) == [["old", "old"]]
     stored = w.rt.db.one("SELECT connection, target FROM sources")
     assert "rotated" not in str(tuple(stored)) and len(stored["connection"]) == 64
 
@@ -195,6 +251,63 @@ def test_running_request_keeps_its_connection(ctx):
     go.set()
     reader.join(5)
     assert result == [[["old", "old"]]] and w.plugin.closed == ["old"]
+
+
+@pytest.mark.parametrize("end", ["complete", "cancelled", "broken", "too large"])
+def test_download_keeps_its_connection(tmp_path, end):
+    """The session must stay open until the last byte, and close exactly once after it."""
+    closed = []
+
+    class Files(StorePlugin):
+        def target(self, config, secrets):
+            return "same"
+
+        def connect(self, config, secrets):
+            return FileSession(self)
+
+    class FileSession(StoreSession):
+        def open_item(self, asset, req, limits):
+            content = super().open_item(asset, req, limits)
+
+            def chunks():
+                for n, chunk in enumerate(content.chunks):
+                    assert self not in closed
+                    if n and end == "broken":
+                        raise SourceUnavailable("gone")
+                    yield chunk
+            return Content(content.item, chunks(), content.close)
+
+        def close(self):
+            closed.append(self)
+
+    plugin = Files({"a": b"abcdefgh"})
+    plugin.assets, plugin.size = [scope("b")], lambda data: None
+    w = World(tmp_path, {"store": plugin})
+    sid = w.call("POST", "/sources", status=201, json={"name": "f", "plugin": "store", "secrets": {}})["source_id"]
+    w.call("POST", f"/sources/{sid}/scan")
+    pid, token = w.principal("x")
+    w.grant(pid, "READ", sid)
+    if end == "too large":
+        w.rt.connector._limits = Limits(max_download_bytes=5)
+    download = w.rt.connector.download(w.rt.identity.authenticate(token), w.id("b", source="f"), ItemRequest(key="a"))
+    body = iter(download)
+    assert next(body) == b"abcd"
+    configure(w, sid, x=2)
+    w.call("POST", f"/sources/{sid}/scan")
+    assert closed == []
+    if end == "complete":
+        assert list(body) == [b"efgh"]
+    elif end != "cancelled":
+        with pytest.raises(DatyviaError):
+            list(body)
+    assert closed == []
+    download.close()
+    download.close()
+    assert len(closed) == 1
+    status = next(e for e in w.call("GET", "/audit?limit=9") if e["operation"] == "download")["detail"]["status"]
+    assert status == {"complete": "ok", "cancelled": "cancelled"}.get(end, "error")
+    w.rt.close()
+    assert len(closed) == 2  # the new session
 
 
 def test_catalog_from_before_needs_a_scan(ctx):

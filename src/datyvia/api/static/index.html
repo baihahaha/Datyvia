@@ -91,6 +91,7 @@ async function open(id, tab = 'Schema') {
 }
 function notice(a) {
   if (a.status !== 'active') return el('p', { className: 'error', textContent: 'The last scan did not find this asset in the source, so its data cannot be read.' });
+  if (!a.source_ready) return el('p', { className: 'error', textContent: 'The settings or secrets of this source changed. Its data cannot be read until a scan with them succeeds.' });
   if (a.paused_by.length && !a.review_required.length) return el('p', { className: 'error', textContent: 'Reading is paused because this asset draws on sensitive data that changed. Approve that asset first: ' }, ...a.paused_by.map(id => button('Open it', () => open(id))));
   if (!a.review_required.length) return null;
   const out = el('div');
@@ -107,7 +108,7 @@ function schema(a, ops) {
 }
 const result = r => [table(r.fields.map(f => f.name), r.rows), el('p', { className: 'dim', textContent: `${r.rows.length} rows` + (r.truncated ? ', more exist' : '') + (r.notes.method ? `. Method: ${r.notes.method}` : '') })];
 function data(a, ops) {
-  if (a.status !== 'active' || a.review_required.length || a.paused_by.length) return el('p', { textContent: 'Data is not available right now. See the notice above.' });
+  if (!a.source_ready || a.status !== 'active' || a.review_required.length || a.paused_by.length) return el('p', { textContent: 'Data is not available right now. See the notice above.' });
   if (!Object.keys(ops).length) return el('p', { textContent: 'This asset holds no data that can be read.' });
   if (!a.can_read) return el('p', { textContent: 'You can see this asset but not read its data. Ask its owner for READ access.' });
   if (ops.list) return files(a);

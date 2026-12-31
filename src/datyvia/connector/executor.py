@@ -32,7 +32,6 @@ from .registry import PluginRegistry
 class _Connection:
     session: Session
     hidden: list[str]  # secret values, to keep out of error messages
-    config: dict[str, Any]
     origin: Origin
     users: int = 0
     retired: bool = False
@@ -64,25 +63,36 @@ class ConnectionManager:
         """What a connection made now would use. Does not contact the source."""
         return self._origin(source, self._secrets(source))
 
+    def is_ready(self, source: SourceRef) -> bool:
+        """Whether the last scan used the settings and secrets that apply now."""
+        try:
+            return self.identify(source).connection == source.connection
+        except DatyviaError:  # such as a secret that is not set
+            return False
+
     def _acquire(self, source: SourceRef, scanned_only: bool) -> _Connection:
+        # Read every time, so a changed or removed secret ends the use of an open session.
+        values = self._secrets(source)
+        origin = self._origin(source, values)
+        if scanned_only and origin.connection != source.connection:
+            raise StaleMetadata(f"the settings or secrets of '{source.name}' changed. Its data cannot be used"
+                                " until a scan with them succeeds.", details={"reason": "source_changed"})
         with self._lock:
             known = self._open.get(source.id)
-            # A scan reads the secrets again, so it notices that they changed.
-            if not (known and scanned_only and known.config == source.config
-                    and known.origin.connection == source.connection):
-                values = self._secrets(source)
-                origin = self._origin(source, values)
-                if scanned_only and origin.connection != source.connection:
-                    raise StaleMetadata(f"the settings or secrets of '{source.name}' changed. Its data cannot be used"
-                                        " until a scan with them succeeds.", details={"reason": "source_changed"})
-                if known is None or known.origin != origin:
-                    session = self._registry.get(source.plugin).connect(source.config, values)
-                    self._open[source.id] = _Connection(session, list(values.values()), source.config, origin)
-                    if known:
-                        self._retire(known)
-                    known = self._open[source.id]
+            if known is None or known.origin != origin:
+                session = self._registry.get(source.plugin).connect(source.config, values)
+                self._open[source.id] = _Connection(session, list(values.values()), origin)
+                if known:
+                    self._retire(known)
+                known = self._open[source.id]
             known.users += 1
             return known
+
+    def _release(self, connection: _Connection) -> None:
+        with self._lock:
+            connection.users -= 1
+            if connection.retired:
+                self._retire(connection)
 
     @staticmethod
     def _retire(connection: _Connection) -> None:
@@ -97,8 +107,10 @@ class ConnectionManager:
     def run_with_origin(self, source: SourceRef, work: Callable[[Session], Any],
                         scanned_only: bool = False) -> tuple[Any, Origin]:
         used = self._acquire(source, scanned_only)
+        result = None
         try:
-            return work(used.session), used.origin
+            result = work(used.session)
+            return result, used.origin
         except DatyviaError as e:
             for value in used.hidden:
                 e.message = e.message.replace(value, "[secret]")
@@ -107,10 +119,10 @@ class ConnectionManager:
             # An unexpected message could hold anything, so only its type is shown.
             raise SourceError(f"the {source.plugin} plug-in failed: {type(e).__name__}") from e
         finally:
-            with self._lock:
-                used.users -= 1
-                if used.retired:
-                    self._retire(used)
+            if isinstance(result, Download):
+                result.release = lambda: self._release(used)  # it needs the session until its last byte
+            else:
+                self._release(used)
 
     def forget(self, source_id: str) -> None:
         with self._lock:
@@ -348,6 +360,7 @@ class Download:
         self.item = content.item
         self.asset_version: AssetVersion | None = None
         self.finish: Callable[..., None] = lambda **_: None
+        self.release: Callable[[], None] = lambda: None
         self.seconds = seconds
         self._content, self._max = content, max_bytes
         self._deadline = time.monotonic() + seconds
@@ -382,7 +395,10 @@ class Download:
             return
         self._closed = True
         try:
-            self._content.close()
+            try:
+                self._content.close()
+            finally:
+                self.release()
         finally:
             self.finish(**(self._outcome or {"status": otherwise}), bytes=self._sent)
 

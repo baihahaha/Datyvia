@@ -54,11 +54,11 @@ The version is the one Datyvia last **observed**. A change made since the last s
 
 ## 3. Review a changed asset
 
-`GET /v1/assets/{id}/history` returns the fields of every version. Compare what your mapping relies on: the fields you use, whether they can be empty, the primary key and the links to other assets.
+`GET /v1/assets/{id}/history` returns the fields of every version. Compare what your mapping relies on: the fields you use, whether they can be empty, the primary key, the fields that must be unique and the links to other assets.
 
 - **None of that changed, same generation:** move the reference to the new version.
 - **A field is gone, has another type or can now be empty:** a person should correct the mapping.
-- **The primary key changed:** a person should check it, even if you do not use the key. The table may now hold the same object twice.
+- **The primary key changed, or a field you use is no longer unique:** a person should check it. For the primary key, do so even if you do not use it. The table may now hold the same object twice.
 - **The old version is not in the history, or never had the field:** a person should check it.
 - **New generation:** a person should confirm that it still holds the same kind of data, even if every field looks the same.
 

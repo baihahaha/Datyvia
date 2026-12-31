@@ -108,10 +108,10 @@ def test_retyped_field_needs_a_person(ctx):
     assert review(api, saved, ["id"])["status"] == "compatible"  # not a field it uses
 
 
-def _keyed(nullable=False, keys=("id",), links=("other",)):
+def _keyed(nullable=False, keys=("id",), links=("other",), unique=(("id", "name"),)):
     a = t()
     a.facets["schema"]["fields"][0]["nullable"] = nullable
-    a.facets["constraints"] = {"primary_key": list(keys), "foreign_keys": [
+    a.facets["constraints"] = {"primary_key": list(keys), "unique": [list(u) for u in unique], "foreign_keys": [
         {"fields": ["name"], "references": {"path": ["s", target], "fields": ["id"]}} for target in links]}
     return a
 
@@ -120,6 +120,7 @@ def _keyed(nullable=False, keys=("id",), links=("other",)):
     (dict(nullable=True), ["id"], "can now be empty"), (dict(nullable=True), ["name"], None),
     (dict(keys=()), ["name"], "primary key"), (dict(keys=("id", "name")), ["id"], "primary key"),
     (dict(links=()), ["name"], "links"), (dict(links=("elsewhere",)), ["name"], "links"),
+    (dict(unique=()), ["name"], "unique"), (dict(unique=(("name", "id"), ("name",))), ["name"], None),
     (dict(links=()), ["id"], None), (dict(nullable=True), ["nope"], "was not there")])
 def test_review_covers_keys_and_empty_values(world, change, used, word):
     sid = world.source(_keyed())

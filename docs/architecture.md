@@ -266,7 +266,7 @@ The Catalog keeps a stored copy of technical metadata, because search, history a
 Rules for scans:
 
 - **Incomplete scans change nothing.** Results are applied only after the whole scan succeeds, so an asset is never marked `missing` by mistake.
-- **A scan counts only for the settings and secrets it used.** If they change while it runs, data stays closed until the next scan.
+- **A scan counts only for the settings and secrets it used.** If the settings change while it runs, its result is discarded. If a secret changes, data stays closed until the next scan.
 - **A newer scan wins.** If two scans overlap, results from the one that started first are discarded once the other has finished.
 - **Missing assets cannot be read.** Their metadata and history stay visible, but data operations fail with `STALE_METADATA` until a scan finds the asset again.
 - **Missing assets are kept for a retention period.** Their descriptions, grants and lineage return if the asset does.
